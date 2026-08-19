@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Кабинет владельца — Коммуникатор</title>
+
+<!-- PWA: манифест и иконки (пути относительные — подходят и для подпапки) -->
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" type="image/x-icon" href="favicon.ico" />
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+<link rel="apple-touch-icon" href="icons/icon-192.png" />
+<meta name="theme-color" content="#2f6fed" />
+
+<!-- iOS: делает установленное приложение полноэкранным (standalone) -->
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<meta name="apple-mobile-web-app-title" content="Коммуникатор" />
+<meta name="mobile-web-app-capable" content="yes" />
+
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- ==================== ОФЛАЙН-БАННЕР ==================== -->
+  <div class="offline-banner hidden" id="offlineBanner" role="status">
+    Нет связи — показаны последние доступные или демонстрационные данные
+  </div>
+
+  <!-- ==================== ВЕРХНЯЯ ПАНЕЛЬ ==================== -->
+  <header class="topbar">
+    <div class="topbar__brand">
+      <h1 class="topbar__title">Кабинет владельца</h1>
+      <span class="owner-requests-indicator hidden" id="ownerRequestsIndicator" title="Требуется ответ владельца">0</span>
+    </div>
+    <button type="button" class="refresh-icon-btn" id="refreshBtn" title="Обновить данные" aria-label="Обновить данные">↻</button>
+  </header>
+
+  <!-- ==================== ПОДСКАЗКА УСТАНОВКИ PWA ==================== -->
+  <div class="install-hint hidden" id="installHint" role="status">
+    <span class="install-hint__text" id="installHintText"></span>
+    <button type="button" class="btn btn--primary btn--small" id="installActionBtn" hidden>Установить</button>
+    <button type="button" class="install-hint__dismiss" id="installHintDismiss" aria-label="Скрыть подсказку">×</button>
+  </div>
+
+  <main class="layout">
+
+    <!-- ==================== СЕЙЧАС ВЫПОЛНЯЕТСЯ ==================== -->
+    <section class="section workspaces-section" aria-labelledby="workspacesTitle">
+      <h2 id="workspacesTitle" class="section-title">Сейчас выполняется</h2>
+      <div class="workspace-cards" id="workspaceCards">
+        <!-- рендерится из app.js -->
+      </div>
+    </section>
+
+    <!-- ==================== ЗАПРОСЫ ВЛАДЕЛЬЦУ ==================== -->
+    <section class="section owner-requests-section hidden" id="ownerRequestsSection" aria-labelledby="ownerRequestsTitle">
+      <h2 id="ownerRequestsTitle" class="section-title">Запросы владельцу</h2>
+      <div class="owner-requests-list" id="ownerRequestsList">
+        <!-- рендерится из app.js -->
+      </div>
+    </section>
+
+    <!-- ==================== ПОСЛЕДНИЕ СОБЫТИЯ ==================== -->
+    <section class="section events-section" aria-labelledby="eventsTitle">
+      <div class="section__header">
+        <h2 id="eventsTitle" class="section-title">Последние события</h2>
+        <input type="date" id="eventsDateFilter" class="events-date-filter" aria-label="Выбрать дату" />
+      </div>
+      <ul class="events-list" id="eventsList">
+        <!-- рендерится из app.js -->
+      </ul>
+      <p class="empty-state hidden" id="eventsEmptyState">Событий за эту дату нет.</p>
+      <button type="button" class="btn btn--small show-more-btn hidden" id="showMoreEventsBtn">Показать ещё</button>
+    </section>
+
+  </main>
+
+  <footer class="footer">
+    Кабинет владельца · демонстрационная версия
+  </footer>
+
+  <!-- ==================== КНОПКА ЧАТА С КОММУНИКАТОРОМ ==================== -->
+  <button
+    type="button"
+    class="chat-btn"
+    id="chatWithCommunicatorBtn"
+    title="Поговорить с Коммуникатором"
+    aria-label="Поговорить с Коммуникатором"
+  >
+    <span aria-hidden="true">💬</span>
+  </button>
+
+  <!-- ==================== МОДАЛЬНОЕ ОКНО "ПОДРОБНЕЕ" ==================== -->
+  <div class="modal-overlay hidden" id="modalOverlay">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal__header">
+        <h3 id="modalTitle">Подробности</h3>
+        <button type="button" class="modal__close" id="modalClose" aria-label="Закрыть">×</button>
+      </div>
+      <div class="modal__body" id="modalBody">
+        <!-- рендерится из app.js -->
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

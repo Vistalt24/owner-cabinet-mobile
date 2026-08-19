@@ -1,0 +1,625 @@
+/* =========================================================
+   Кабинет владельца — стили
+   Спокойный светлый интерфейс, крупный читаемый текст.
+   Три участника различаются постоянным цветом + значком + именем,
+   не только цветом.
+   ========================================================= */
+
+:root {
+  --color-bg: #f4f6f8;
+  --color-surface: #ffffff;
+  --color-border: #e2e6ea;
+  --color-text: #1c2530;
+  --color-text-muted: #5b6673;
+  --color-text-faint: #8892a0;
+
+  --color-primary: #2f6fed;
+  --color-primary-dark: #1f4fbb;
+
+  --color-green: #1f8a4c;
+  --color-green-bg: #e8f6ee;
+  --color-orange: #b5620a;
+  --color-orange-bg: #fdf1de;
+  --color-red: #c22b2b;
+  --color-red-bg: #fdecec;
+  --color-blue: #2f6fed;
+  --color-blue-bg: #eaf1fe;
+  --color-gray: #5b6673;
+  --color-gray-bg: #eef0f2;
+
+  /* Постоянные цвета участников (задание: не полагаться только на цвет —
+     имя и значок-инициал остаются на каждой карточке). */
+  --color-communicator: #7c3aed;
+  --color-communicator-bg: #f3ecfe;
+  --color-steven: var(--color-green);
+  --color-steven-bg: var(--color-green-bg);
+  --color-oleg: var(--color-primary);
+  --color-oleg-bg: var(--color-blue-bg);
+
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --shadow-card: 0 1px 3px rgba(20, 30, 45, 0.06), 0 1px 2px rgba(20, 30, 45, 0.04);
+
+  font-size: 16px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  background: var(--color-bg);
+  color: var(--color-text);
+  line-height: 1.5;
+}
+
+h1, h2, h3 {
+  margin: 0;
+  font-weight: 600;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* ---------------------- Офлайн-баннер ---------------------- */
+
+.offline-banner {
+  background: var(--color-orange-bg);
+  color: var(--color-orange);
+  text-align: center;
+  font-size: 0.88rem;
+  font-weight: 600;
+  padding: 8px 16px;
+}
+
+/* ---------------------- Подсказка установки PWA ---------------------- */
+
+.install-hint {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 32px;
+  background: var(--color-blue-bg);
+  color: var(--color-primary-dark);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.install-hint__text {
+  flex: 1;
+}
+
+.install-hint__dismiss {
+  border: none;
+  background: none;
+  color: var(--color-primary-dark);
+  font-size: 1.15rem;
+  line-height: 1;
+  padding: 2px 6px;
+}
+
+.install-hint__dismiss:hover {
+  opacity: 0.7;
+}
+
+@media (max-width: 900px) {
+  .offline-banner,
+  .install-hint {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}
+
+/* ---------------------- Верхняя панель ---------------------- */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 32px;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.topbar__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.topbar__title {
+  font-size: 1.4rem;
+  letter-spacing: -0.01em;
+}
+
+/* Красный кружок: общее число нерешённых запросов владельцу (без ограничения). */
+.owner-requests-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--color-red);
+  color: #fff;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.refresh-icon-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 1.2rem;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.refresh-icon-btn:hover {
+  background: var(--color-gray-bg);
+}
+
+.btn {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding: 10px 18px;
+  border-radius: var(--radius-md);
+  font-size: 0.95rem;
+  font-weight: 600;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn:hover {
+  background: var(--color-gray-bg);
+}
+
+.btn--primary {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: #fff;
+}
+
+.btn--primary:hover {
+  background: var(--color-primary-dark);
+}
+
+.btn--danger {
+  border-color: var(--color-red);
+  color: var(--color-red);
+}
+
+.btn--danger:hover {
+  background: var(--color-red-bg);
+}
+
+.btn--small {
+  padding: 7px 14px;
+  font-size: 0.88rem;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---------------------- Общая раскладка ---------------------- */
+
+.layout {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 24px 32px 60px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.section {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 22px;
+  box-shadow: var(--shadow-card);
+}
+
+.section-title {
+  font-size: 1.1rem;
+  margin: 0 0 16px;
+}
+
+.section__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.section__header .section-title {
+  margin: 0;
+}
+
+.empty-state {
+  color: var(--color-text-faint);
+  font-size: 0.95rem;
+  padding: 8px 2px;
+}
+
+/* ---------------------- Сейчас выполняется ---------------------- */
+
+.workspace-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.workspace-card {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-left: 5px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.workspace-card__avatar {
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 1rem;
+  background: var(--color-gray-bg);
+  color: var(--color-gray);
+}
+
+.workspace-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.workspace-card__name {
+  font-weight: 700;
+  font-size: 1.02rem;
+}
+
+.workspace-card__line {
+  font-size: 0.92rem;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}
+
+.work-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.work-status::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.work-status-running { color: var(--color-green); }
+.work-status-waiting { color: var(--color-gray); }
+.work-status-stopped { color: var(--color-orange); }
+.work-status-done { color: var(--color-primary); }
+
+/* Постоянные цвета участников: левая граница + цвет имени + фон значка. */
+.workspace-communicator { border-left-color: var(--color-communicator); }
+.workspace-communicator .workspace-card__name { color: var(--color-communicator); }
+.workspace-communicator .workspace-card__avatar { background: var(--color-communicator-bg); color: var(--color-communicator); }
+
+.workspace-steven { border-left-color: var(--color-steven); }
+.workspace-steven .workspace-card__name { color: var(--color-steven); }
+.workspace-steven .workspace-card__avatar { background: var(--color-steven-bg); color: var(--color-steven); }
+
+.workspace-oleg { border-left-color: var(--color-oleg); }
+.workspace-oleg .workspace-card__name { color: var(--color-oleg); }
+.workspace-oleg .workspace-card__avatar { background: var(--color-oleg-bg); color: var(--color-oleg); }
+
+/* ---------------------- Запросы владельцу ---------------------- */
+
+.owner-requests-section {
+  border: 1px solid var(--color-red);
+  background: var(--color-red-bg);
+}
+
+.owner-requests-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.owner-request-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-left: 5px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.owner-request-card__from {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.owner-request-card__avatar {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 0.78rem;
+  background: var(--color-gray-bg);
+  color: var(--color-gray);
+}
+
+.owner-request-card__name {
+  font-weight: 700;
+  font-size: 0.92rem;
+}
+
+.owner-request-card__summary {
+  font-size: 0.95rem;
+  color: var(--color-text);
+}
+
+.owner-request-card__actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.owner-request-card.workspace-communicator { border-left-color: var(--color-communicator); }
+.owner-request-card.workspace-communicator .owner-request-card__name { color: var(--color-communicator); }
+.owner-request-card.workspace-communicator .owner-request-card__avatar { background: var(--color-communicator-bg); color: var(--color-communicator); }
+
+.owner-request-card.workspace-steven { border-left-color: var(--color-steven); }
+.owner-request-card.workspace-steven .owner-request-card__name { color: var(--color-steven); }
+.owner-request-card.workspace-steven .owner-request-card__avatar { background: var(--color-steven-bg); color: var(--color-steven); }
+
+.owner-request-card.workspace-oleg { border-left-color: var(--color-oleg); }
+.owner-request-card.workspace-oleg .owner-request-card__name { color: var(--color-oleg); }
+.owner-request-card.workspace-oleg .owner-request-card__avatar { background: var(--color-oleg-bg); color: var(--color-oleg); }
+
+@media (max-width: 480px) {
+  .owner-request-card__actions .btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+}
+
+/* ---------------------- Последние события ---------------------- */
+
+.events-date-filter {
+  font-family: inherit;
+  font-size: 0.88rem;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.events-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.event-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.event-item:last-child {
+  border-bottom: none;
+}
+
+.event-item__dot {
+  width: 10px;
+  height: 10px;
+  min-width: 10px;
+  border-radius: 50%;
+  margin-top: 6px;
+  background: var(--color-gray);
+}
+
+.event-item.workspace-communicator .event-item__dot { background: var(--color-communicator); }
+.event-item.workspace-steven .event-item__dot { background: var(--color-steven); }
+.event-item.workspace-oleg .event-item__dot { background: var(--color-oleg); }
+
+.event-item__line {
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.show-more-btn {
+  display: block;
+  margin: 14px auto 0;
+}
+
+/* ---------------------- Модальное окно ---------------------- */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(20, 28, 40, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 100;
+}
+
+.modal-overlay.hidden {
+  display: none;
+}
+
+.modal {
+  background: var(--color-surface);
+  border-radius: var(--radius-lg);
+  max-width: 520px;
+  width: 100%;
+  max-height: 85vh;
+  overflow-y: auto;
+  box-shadow: 0 12px 32px rgba(20, 28, 40, 0.25);
+}
+
+.modal__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--color-border);
+  position: sticky;
+  top: 0;
+  background: var(--color-surface);
+}
+
+.modal__close {
+  border: none;
+  background: none;
+  font-size: 1.5rem;
+  line-height: 1;
+  color: var(--color-text-muted);
+  padding: 4px 8px;
+}
+
+.modal__close:hover {
+  color: var(--color-text);
+}
+
+.modal__body {
+  padding: 20px 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 0.97rem;
+}
+
+.modal__row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--color-border);
+  padding-bottom: 10px;
+}
+
+.modal__row .label {
+  color: var(--color-text-muted);
+}
+
+.modal__row .value {
+  font-weight: 600;
+  text-align: right;
+}
+
+/* ---------------------- Подвал ---------------------- */
+
+.footer {
+  text-align: center;
+  padding: 20px 20px 100px;
+  color: var(--color-text-faint);
+  font-size: 0.85rem;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* ---------------------- Кнопка чата с Коммуникатором ---------------------- */
+
+.chat-btn {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 50;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 1px solid var(--color-primary);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font-size: 1.3rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 18px rgba(20, 28, 40, 0.15);
+  transition: background 0.15s ease;
+}
+
+.chat-btn:hover {
+  background: var(--color-blue-bg);
+}
+
+/* ---------------------- Планшет / телефон ---------------------- */
+
+@media (max-width: 900px) {
+  .topbar {
+    padding: 14px 20px;
+  }
+
+  .layout {
+    padding: 18px 16px 90px;
+    gap: 18px;
+  }
+
+  .section {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 480px) {
+  .topbar__title {
+    font-size: 1.2rem;
+  }
+
+  .chat-btn {
+    left: 16px;
+    bottom: 16px;
+  }
+}
