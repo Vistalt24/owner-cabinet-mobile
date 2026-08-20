@@ -28,13 +28,15 @@
   --color-gray-bg: #eef0f2;
 
   /* Постоянные цвета участников (задание: не полагаться только на цвет —
-     имя и значок-инициал остаются на каждой карточке). */
-  --color-communicator: #7c3aed;
-  --color-communicator-bg: #f3ecfe;
+     имя и значок-инициал остаются на каждой карточке).
+     Коммуникатор — светло-голубой, Стивен — светло-зелёный,
+     Олег — светло-фиолетовый. */
+  --color-communicator: var(--color-primary);
+  --color-communicator-bg: var(--color-blue-bg);
   --color-steven: var(--color-green);
   --color-steven-bg: var(--color-green-bg);
-  --color-oleg: var(--color-primary);
-  --color-oleg-bg: var(--color-blue-bg);
+  --color-oleg: #7c3aed;
+  --color-oleg-bg: #f3ecfe;
 
   --radius-md: 10px;
   --radius-lg: 14px;
