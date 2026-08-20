@@ -54,6 +54,16 @@ const WORK_SESSIONS_START_URL = `${OWNER_CABINET_API_URL}/work-sessions/start`;
 const WORK_SESSIONS_STOP_URL = `${OWNER_CABINET_API_URL}/work-sessions/stop`;
 const WORK_SESSIONS_SUMMARY_URL = `${OWNER_CABINET_API_URL}/work-sessions/summary`;
 
+/**
+ * Push-уведомления — контракт см. PUSH_API_SPEC.md. Backend пока не
+ * развёрнут (готовит Коммуникатор) — попытки подключения честно
+ * приведут к состоянию "Ошибка подключения", а не к тихому сбою.
+ */
+const PUSH_CONFIG_URL = `${OWNER_CABINET_API_URL}/push/config`;
+const PUSH_SUBSCRIPTIONS_URL = `${OWNER_CABINET_API_URL}/push/subscriptions`;
+const PUSH_SUBSCRIPTION_ID_KEY = "communicator_push_subscription_id";
+const REQUEST_ID_QUERY_PARAM = "request_id";
+
 const AUTO_REFRESH_INTERVAL_MS = 30000;
 const WORK_TIME_TICK_INTERVAL_MS = 1000;
 
@@ -183,6 +193,10 @@ function getOwnerToken() {
   try { return sessionStorage.getItem(OWNER_TOKEN_SESSION_KEY); } catch { return null; }
 }
 
+function hasOwnerToken() {
+  return Boolean(getOwnerToken());
+}
+
 function isOwnerMode() {
   const params = new URLSearchParams(window.location.search);
   return params.get(OWNER_LOGIN_QUERY_PARAM) === "1" || Boolean(getOwnerToken());
@@ -257,6 +271,11 @@ const state = {
     customTo: null,
     lastUpdatedAt: null,
     unavailable: false,
+    busy: false,
+  },
+  notifications: {
+    // not_connected | connected | denied | error | unsupported | ios_not_installed
+    status: "not_connected",
     busy: false,
   },
 };
@@ -685,6 +704,278 @@ function renderTaskQueue() {
   unavailable.classList.remove("hidden");
 }
 
+/* ---------------------- Уведомления ----------------------
+   Разрешение запрашивается ТОЛЬКО по явному нажатию (handleNotificationsAction).
+   refreshNotificationsState() при загрузке страницы только читает текущее
+   состояние (Notification.permission, существующую подписку) — ни то, ни
+   другое не показывает системный запрос браузера. */
+
+function isPushSupported() {
+  return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i++) outputArray[i] = rawData.charCodeAt(i);
+  return outputArray;
+}
+
+function renderNotificationsSetting() {
+  const section = document.getElementById("notificationsSetting");
+  if (!hasOwnerToken()) {
+    section.classList.add("hidden");
+    return;
+  }
+  section.classList.remove("hidden");
+
+  const statusEl = document.getElementById("notificationsStatus");
+  const btn = document.getElementById("notificationsActionBtn");
+  const hint = document.getElementById("notificationsHint");
+
+  statusEl.className = "notifications-setting__status";
+  hint.classList.add("hidden");
+  btn.classList.remove("hidden");
+  btn.disabled = state.notifications.busy;
+
+  switch (state.notifications.status) {
+    case "connected":
+      statusEl.textContent = "Подключены";
+      statusEl.classList.add("notifications-setting__status--connected");
+      btn.textContent = "Отключить уведомления";
+      break;
+    case "denied":
+      statusEl.textContent = "Запрещены в настройках телефона";
+      statusEl.classList.add("notifications-setting__status--denied");
+      btn.classList.add("hidden");
+      break;
+    case "error":
+      statusEl.textContent = "Ошибка подключения";
+      statusEl.classList.add("notifications-setting__status--error");
+      btn.textContent = "Повторить";
+      break;
+    case "unsupported":
+      statusEl.textContent = "Не подключены";
+      btn.classList.add("hidden");
+      hint.textContent = "Push-уведомления не поддерживаются этим браузером.";
+      hint.classList.remove("hidden");
+      break;
+    case "ios_not_installed":
+      statusEl.textContent = "Не подключены";
+      btn.classList.add("hidden");
+      hint.textContent = "Для уведомлений установите Кабинет на экран «Домой».";
+      hint.classList.remove("hidden");
+      break;
+    default:
+      statusEl.textContent = "Не подключены";
+      btn.textContent = "Разрешить уведомления";
+  }
+}
+
+/** Только чтение текущего состояния — не показывает системный запрос разрешения. */
+async function refreshNotificationsState() {
+  if (!hasOwnerToken()) {
+    renderNotificationsSetting();
+    return;
+  }
+
+  if (!isPushSupported()) {
+    state.notifications.status = "unsupported";
+    renderNotificationsSetting();
+    return;
+  }
+
+  if (isIosDevice() && !isStandaloneDisplay()) {
+    state.notifications.status = "ios_not_installed";
+    renderNotificationsSetting();
+    return;
+  }
+
+  if (Notification.permission === "denied") {
+    state.notifications.status = "denied";
+    renderNotificationsSetting();
+    return;
+  }
+
+  if (Notification.permission !== "granted") {
+    state.notifications.status = "not_connected";
+    renderNotificationsSetting();
+    return;
+  }
+
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const subscription = await reg.pushManager.getSubscription();
+    if (subscription) {
+      state.notifications.status = "connected";
+      // Идемпотентная переотправка — переживает pushsubscriptionchange,
+      // для которого у service worker'а нет доступа к OWNER_TOKEN
+      // (см. комментарий в service-worker.js и PUSH_API_SPEC.md).
+      syncPushSubscriptionToServer(subscription);
+    } else {
+      state.notifications.status = "not_connected";
+    }
+  } catch {
+    state.notifications.status = "error";
+  }
+  renderNotificationsSetting();
+}
+
+/** Никогда не логирует subscription/endpoint/ключи — только success/failure. */
+async function syncPushSubscriptionToServer(subscription) {
+  const token = getOwnerToken();
+  if (!token) return false;
+  try {
+    const json = subscription.toJSON();
+    const response = await fetch(PUSH_SUBSCRIPTIONS_URL, {
+      method: "POST",
+      headers: apiHeaders(token),
+      body: JSON.stringify({
+        endpoint: json.endpoint,
+        keys: json.keys,
+        user_agent: navigator.userAgent,
+        device_name: "Кабинет владельца",
+      }),
+    });
+    if (!response.ok) return false;
+    const body = await response.json();
+    if (body && body.subscription_id) {
+      try { sessionStorage.setItem(PUSH_SUBSCRIPTION_ID_KEY, body.subscription_id); } catch {}
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function subscribeToPush() {
+  const token = getOwnerToken();
+  if (!token) {
+    state.notifications.status = "error";
+    return;
+  }
+
+  try {
+    const reg = await navigator.serviceWorker.ready;
+
+    const configResponse = await fetch(PUSH_CONFIG_URL, { headers: apiHeaders(token) });
+    if (!configResponse.ok) {
+      state.notifications.status = "error";
+      return;
+    }
+    const config = await configResponse.json();
+    if (!config.vapid_public_key) {
+      state.notifications.status = "error";
+      return;
+    }
+
+    let subscription = await reg.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(config.vapid_public_key),
+      });
+    }
+
+    const synced = await syncPushSubscriptionToServer(subscription);
+    state.notifications.status = synced ? "connected" : "error";
+  } catch {
+    state.notifications.status = "error";
+  }
+}
+
+async function unsubscribeFromPush() {
+  const token = getOwnerToken();
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const subscription = await reg.pushManager.getSubscription();
+    let subscriptionId = null;
+    try { subscriptionId = sessionStorage.getItem(PUSH_SUBSCRIPTION_ID_KEY); } catch {}
+
+    if (token && subscriptionId) {
+      await fetch(`${PUSH_SUBSCRIPTIONS_URL}/${subscriptionId}`, {
+        method: "DELETE",
+        headers: apiHeaders(token),
+      }).catch(() => {});
+    }
+    if (subscription) await subscription.unsubscribe().catch(() => {});
+    try { sessionStorage.removeItem(PUSH_SUBSCRIPTION_ID_KEY); } catch {}
+    state.notifications.status = "not_connected";
+  } catch {
+    state.notifications.status = "error";
+  }
+}
+
+async function handleNotificationsAction() {
+  if (state.notifications.busy) return;
+
+  if (state.notifications.status === "connected") {
+    state.notifications.busy = true;
+    renderNotificationsSetting();
+    await unsubscribeFromPush();
+    state.notifications.busy = false;
+    renderNotificationsSetting();
+    return;
+  }
+
+  // "not_connected" или "error" — единственные состояния, где кнопка видна
+  // и может привести к запросу разрешения. Запрос — только здесь, по клику.
+  state.notifications.busy = true;
+  renderNotificationsSetting();
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission === "denied") {
+      state.notifications.status = "denied";
+    } else if (permission !== "granted") {
+      state.notifications.status = "not_connected";
+    } else {
+      await subscribeToPush();
+    }
+  } catch {
+    state.notifications.status = "error";
+  } finally {
+    state.notifications.busy = false;
+    renderNotificationsSetting();
+  }
+}
+
+/* ---------------------- Deep-link на конкретный запрос ---------------------- */
+
+/** Убирает request_id из адресной строки сразу, независимо от результата —
+ *  обновление страницы не должно открывать этот запрос повторно. */
+function stripRequestIdFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  params.delete(REQUEST_ID_QUERY_PARAM);
+  const query = params.toString();
+  const newUrl = window.location.pathname + (query ? `?${query}` : "") + window.location.hash;
+  window.history.replaceState({}, "", newUrl);
+}
+
+function handleRequestDeepLink() {
+  const params = new URLSearchParams(window.location.search);
+  const requestId = params.get(REQUEST_ID_QUERY_PARAM);
+  if (!requestId) return;
+
+  stripRequestIdFromUrl();
+
+  // Демонstrационный запрос никогда не должен подменять собой открытие
+  // настоящего request_id из push-уведомления.
+  if (state.data.meta.source !== "live") {
+    openModal("Запрос недоступен", `<p>Этот запрос уже обработан или недоступен.</p>`, null);
+    return;
+  }
+
+  const req = state.data.ownerRequests.find((r) => r.id === requestId);
+  if (!req || req.status !== "ASK") {
+    openModal("Запрос недоступен", `<p>Этот запрос уже обработан или недоступен.</p>`, null);
+    return;
+  }
+
+  openModal("Требуется моё решение", buildOwnerRequestCardHtml(req), "requests");
+}
+
 /* =========================================================
    4. ОБРАБОТЧИКИ И PWA
    ========================================================= */
@@ -870,6 +1161,8 @@ function setupEventListeners() {
   });
 
   setupWorkTimeControls();
+
+  document.getElementById("notificationsActionBtn").addEventListener("click", handleNotificationsAction);
 }
 
 /* ---------------------- Offline / PWA / установка ---------------------- */
@@ -996,6 +1289,13 @@ async function init() {
   if (isOwnerMode()) {
     fetchWorkTimeSummary();
   }
+
+  renderNotificationsSetting();
+  if (hasOwnerToken()) {
+    refreshNotificationsState();
+  }
+
+  handleRequestDeepLink();
 
   document.getElementById("chatWithCommunicatorBtn").addEventListener("click", handleCommunicatorChatClick);
 

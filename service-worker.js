@@ -1,17 +1,20 @@
 /**
  * Service worker Кабинета владельца — офлайн-оболочка для статических
- * файлов. НЕ управляет данными: /api/* никогда не кэшируется здесь и
- * не подменяется этим файлом — реальность данных решает app.js
- * (демо-режим / fallback), а не service worker.
+ * файлов + push-уведомления о запросах владельцу. НЕ управляет данными:
+ * /api/* никогда не кэшируется здесь и не подменяется этим файлом —
+ * реальность данных решает app.js (демо-режим / fallback), а не service
+ * worker.
  *
  * Правила безопасности этой версии:
- * - обрабатываются только GET-запросы;
+ * - обрабатываются только GET-запросы для кэша статики;
  * - обрабатываются только запросы к тому же origin (никаких внешних адресов);
  * - /api/* всегда идёт напрямую в сеть, без кэширования;
- * - никаких push-подписок, никаких секретов, никакого управления Claude.
+ * - push payload нигде не кэшируется, используется только для показа
+ *   уведомления и сразу отбрасывается;
+ * - никаких токенов в payload, никакого управления Claude.
  */
 
-const CACHE_NAME = "communicator-dashboard-v7";
+const CACHE_NAME = "communicator-dashboard-v8";
 
 // Пути указаны относительно scope service worker'а (без ведущего "/"),
 // чтобы работать и в корне домена, и в подпапке при будущем размещении.
@@ -89,6 +92,91 @@ self.addEventListener("fetch", (event) => {
           }
           return undefined;
         });
+    })
+  );
+});
+
+/* =========================================================
+   PUSH-УВЕДОМЛЕНИЯ
+   ========================================================= */
+
+/**
+ * Ожидаемый payload (см. PUSH_API_SPEC.md):
+ *   { type: "OWNER_REQUEST", request_id, title, body, url }
+ * Ничего из payload не сохраняется дольше обработки одного события —
+ * push message не кладётся ни в caches, ни в IndexedDB.
+ */
+self.addEventListener("push", (event) => {
+  let data;
+  try {
+    data = event.data ? event.data.json() : null;
+  } catch {
+    data = null;
+  }
+  if (!data || data.type !== "OWNER_REQUEST" || !data.request_id) return;
+
+  const title = data.title || "Кабинет владельца";
+  const body = data.body || "Новый запрос требует решения.";
+  const url = data.url || `./index.html?owner=1&request_id=${encodeURIComponent(data.request_id)}`;
+
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      tag: `owner-request-${data.request_id}`,
+      renotify: false,
+      icon: "./icons/icon-192.png",
+      badge: "./icons/icon-192.png",
+      data: { url },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  const targetUrl = (event.notification.data && event.notification.data.url) || "./index.html";
+  event.notification.close();
+
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
+      const scopeUrl = new URL(targetUrl, self.location.href).href;
+
+      for (const client of windowClients) {
+        // Кабинет уже открыт — фокусируем существующее окно и ведём его
+        // на конкретный запрос вместо открытия нового.
+        if ("focus" in client) {
+          client.focus();
+          if ("navigate" in client) client.navigate(scopeUrl).catch(() => {});
+          return;
+        }
+      }
+      if (clients.openWindow) return clients.openWindow(scopeUrl);
+    })
+  );
+});
+
+/**
+ * Браузер сам инициирует это событие, когда текущая push-подписка
+ * стала недействительной (истёк ключ и т.п.) — здесь только пересоздаём
+ * подписку тем же applicationServerKey. У service worker'а нет доступа
+ * к OWNER_TOKEN (он живёт в sessionStorage страницы), поэтому отправка
+ * новой подписки на сервер происходит не отсюда: app.js при следующей
+ * загрузке страницы сверяет текущую подписку браузера с уже сохранённой
+ * на сервере и переотправляет её при расхождении (идемпотентно, по
+ * уникальному endpoint — см. PUSH_API_SPEC.md).
+ */
+self.addEventListener("pushsubscriptionchange", (event) => {
+  const oldKey = event.oldSubscription && event.oldSubscription.options
+    ? event.oldSubscription.options.applicationServerKey
+    : null;
+  if (!oldKey) return;
+
+  event.waitUntil(
+    self.registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: oldKey,
+    }).catch(() => {
+      // Не удалось пересоздать автоматически — app.js обнаружит
+      // отсутствие подписки при следующем открытии и предложит
+      // владельцу подключить уведомления заново.
     })
   );
 });
