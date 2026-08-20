@@ -87,6 +87,11 @@
       </div>
 
       <p class="empty-state hidden" id="workTimeUnavailable">Источник рабочего времени пока не подключён.</p>
+
+      <div class="owner-login-prompt hidden" id="workTimeLoginPrompt">
+        <p class="empty-state">Для доступа войдите как владелец</p>
+        <button type="button" class="btn btn--primary btn--small" id="workTimeLoginBtn">Войти как владелец</button>
+      </div>
     </section>
 
     <!-- ==================== СЕЙЧАС ВЫПОЛНЯЕТСЯ ==================== -->
@@ -132,15 +137,19 @@
 
   </main>
 
-  <!-- ==================== УВЕДОМЛЕНИЯ (только в owner-режиме) ====================
+  <!-- ==================== УВЕДОМЛЕНИЯ ====================
        Компактная настройка, не меняющая композицию главного экрана — живёт
-       в подвале. Разрешение запрашивается только по явному нажатию. -->
-  <div class="notifications-setting hidden" id="notificationsSetting">
+       в подвале. Видна всегда (не только владельцу с активной сессией) —
+       без токена показывает вход, чтобы установленный PWA (без sessionStorage
+       из Safari) имел собственную понятную точку входа. Разрешение на
+       уведомления запрашивается только по явному нажатию. -->
+  <div class="notifications-setting" id="notificationsSetting">
     <div class="notifications-setting__row">
       <span class="notifications-setting__label">Уведомления</span>
       <span class="notifications-setting__status" id="notificationsStatus">Не подключены</span>
     </div>
     <button type="button" class="btn btn--small" id="notificationsActionBtn">Разрешить уведомления</button>
+    <button type="button" class="btn btn--small hidden" id="notificationsLoginBtn">Войти как владелец</button>
     <p class="notifications-setting__hint hidden" id="notificationsHint"></p>
   </div>
 
