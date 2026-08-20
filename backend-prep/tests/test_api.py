@@ -446,24 +446,14 @@ class OwnerCabinetApiTests(unittest.TestCase):
         resp = self.client.post("/work-sessions/start", headers=self._agent_headers())
         self.assertEqual(resp.status_code, 403, "AGENT_TOKEN не должен иметь доступ к рабочему времени владельца")
 
-    # ---------------------------------------------------------------
-    # Очередь задач
-    # ---------------------------------------------------------------
-
-    def test_22_tasks_empty_state_is_honest_not_demo(self):
-        resp = self.client.get("/tasks", headers=self._owner_headers())
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.get_json()["tasks"], [], "пустая очередь должна быть буквально пустой, без вымышленных задач")
-
-    def test_23_tasks_reject_agent_token(self):
-        resp = self.client.get("/tasks", headers=self._agent_headers())
-        self.assertEqual(resp.status_code, 403)
+    # Очередь задач (/tasks) сознательно не реализована и не тестируется
+    # здесь — см. app.py, раздел "Очередь задач".
 
     # ---------------------------------------------------------------
     # Диагностический флаг событий
     # ---------------------------------------------------------------
 
-    def test_24_diagnostic_request_excluded_from_dashboard_events(self):
+    def test_22_diagnostic_request_excluded_from_dashboard_events(self):
         self._create(human_request_id="diag-1", summary="служебная диагностика")
         repo = self.app_module.get_repository()
         repo.mark_diagnostic([repo.list_recent_events_source(limit=1)[0]["request_id"]])
@@ -475,7 +465,7 @@ class OwnerCabinetApiTests(unittest.TestCase):
             "диагностическая запись не должна попадать в пользовательскую ленту событий",
         )
 
-    def test_25_diagnostic_request_still_readable_by_agent_for_audit(self):
+    def test_23_diagnostic_request_still_readable_by_agent_for_audit(self):
         create_resp = self._create(human_request_id="diag-2", summary="ещё одна диагностика")
         request_id = create_resp.get_json()["request_id"]
         repo = self.app_module.get_repository()

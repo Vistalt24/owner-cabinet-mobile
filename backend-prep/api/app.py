@@ -8,7 +8,9 @@ Owner Cabinet API — минимальный сквозной контур.
     POST /work-sessions/start          — начать рабочую сессию   (OWNER_TOKEN)
     POST /work-sessions/stop           — закончить сессию        (OWNER_TOKEN)
     GET  /work-sessions/summary        — суммы за период         (OWNER_TOKEN)
-    GET  /tasks                        — очередь задач, read-only (OWNER_TOKEN)
+
+Очередь задач (GET /tasks) сознательно НЕ реализована в этой версии — см.
+раздел "Очередь задач" в конце файла и DEPLOYMENT_NOTES.md.
 
 GET /dashboard больше НЕ публичный — закрыт OWNER_TOKEN.
 CORS разрешён только для https://vistalt24.github.io.
@@ -51,6 +53,10 @@ WORKSPACES = [
 ]
 
 WORKSPACE_NAMES = {"communicator": "Коммуникатор", "steven": "Стивен", "oleg": "Олег"}
+# Родительный падеж — только для конструкций "от <кого>" (см. _request_to_events).
+# Хранится явным словарём, а не склоняется программно, потому что три имени —
+# известный конечный список, а автоматическое склонение русских имён ненадёжно.
+WORKSPACE_NAMES_GENITIVE = {"communicator": "Коммуникатора", "steven": "Стивена", "oleg": "Олега"}
 
 
 def get_repository():
@@ -97,10 +103,11 @@ def _request_to_events(row: dict) -> list[dict]:
     ]
     if row["status"] != "ASK" and row.get("answered_at"):
         verb = "принял" if row["status"] == "ACCEPTED" else "отклонил"
+        genitive = WORKSPACE_NAMES_GENITIVE.get(row["source"], row["source"])
         events.append(
             {
                 "actor": row["source"],
-                "text": f"Владелец {verb} запрос от {name}",
+                "text": f"Владелец {verb} запрос от {genitive}",
                 "time": row["answered_at"],
             }
         )
@@ -132,7 +139,6 @@ def add_cors_headers(response):
 @app.route("/work-sessions/start", methods=["OPTIONS"])
 @app.route("/work-sessions/stop", methods=["OPTIONS"])
 @app.route("/work-sessions/summary", methods=["OPTIONS"])
-@app.route("/tasks", methods=["OPTIONS"])
 def cors_preflight(request_id=None):
     return ("", 204)
 
@@ -345,32 +351,16 @@ def work_sessions_summary():
 
 
 # -----------------------------------------------------------------------
-# Очередь задач (read-only)
+# Очередь задач — НЕ реализована здесь.
+#
+# По архитектурному решению владельца очередь задач принадлежит Core и
+# рабочей памяти Коммуникатора (см. docs/memory/COMMUNICATOR_WORKING_MEMORY_
+# ARCHITECTURE_V3.md в Vistalt24/communicator). Кабинет владельца не создаёт
+# собственное хранилище/зеркало задач до утверждения контракта синхронизации.
+# Контракт будущего read-only чтения задокументирован в DEPLOYMENT_NOTES.md
+# ("Будущий контракт: очередь задач"), но НЕ развёрнут: ни таблицы, ни
+# эндпоинта GET /tasks в этой версии нет.
 # -----------------------------------------------------------------------
-
-
-@app.get("/tasks")
-@require_role("OWNER")
-def list_tasks():
-    repo = get_repository()
-    project = request.args.get("project") or None
-    status = request.args.get("status") or None
-    tasks = repo.list_tasks(project=project, status=status)
-    return jsonify(
-        {
-            "tasks": [
-                {
-                    "id": t["id"],
-                    "title": t["title"],
-                    "project": t["project"],
-                    "assignee": t.get("assignee"),
-                    "status": t["status"],
-                    "updated_at": t["updated_at"],
-                }
-                for t in tasks
-            ]
-        }
-    )
 
 
 if __name__ == "__main__":

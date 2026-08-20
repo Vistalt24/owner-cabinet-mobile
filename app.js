@@ -39,15 +39,20 @@ const OWNER_TOKEN_SESSION_KEY = "communicator_owner_token";
 const OWNER_LOGIN_QUERY_PARAM = "owner";
 
 /**
- * Рабочее время и очередь задач — минимальный контракт (см. docs/memory/STATUS.md
- * в репозитории Коммуникатора). Backend для этих путей пока не развёрнут на
+ * Рабочее время — минимальный контракт (см. docs/memory/STATUS.md в
+ * репозитории Коммуникатора). Backend для этих путей пока не развёрнут на
  * живом хостинге — запросы честно завершатся ошибкой/404, интерфейс покажет
  * "источник не подключён", а не придуманные данные.
+ *
+ * Очередь задач сознательно НЕ подключается к API вообще: по архитектурному
+ * решению владельца она принадлежит Core/рабочей памяти Коммуникатора, и
+ * Кабинет не заводит собственное хранилище/зеркало до утверждения контракта
+ * синхронизации. Интерфейс всегда честно показывает "источник не подключён" —
+ * без попытки сетевого запроса.
  */
 const WORK_SESSIONS_START_URL = `${OWNER_CABINET_API_URL}/work-sessions/start`;
 const WORK_SESSIONS_STOP_URL = `${OWNER_CABINET_API_URL}/work-sessions/stop`;
 const WORK_SESSIONS_SUMMARY_URL = `${OWNER_CABINET_API_URL}/work-sessions/summary`;
-const TASKS_URL = `${OWNER_CABINET_API_URL}/tasks`;
 
 const AUTO_REFRESH_INTERVAL_MS = 30000;
 const WORK_TIME_TICK_INTERVAL_MS = 1000;
@@ -253,12 +258,6 @@ const state = {
     lastUpdatedAt: null,
     unavailable: false,
     busy: false,
-  },
-  taskQueue: {
-    items: null, // null = не загружено/недоступно, [] = загружено и пусто
-    unavailable: false,
-    projectFilter: "",
-    statusFilter: "",
   },
 };
 
@@ -658,124 +657,20 @@ function setupWorkTimeControls() {
   });
 }
 
-/* ---------------------- Очередь задач ---------------------- */
+/* ---------------------- Очередь задач ----------------------
+   Сознательно НЕ подключена к API. Очередь задач принадлежит Core и
+   рабочей памяти Коммуникатора (архитектурное решение владельца) — Кабинет
+   не заводит собственное хранилище/зеркало до утверждения контракта
+   синхронизации. Экран всегда честно показывает это, без сетевых
+   запросов и без демонстрационных данных. */
 
 function renderTaskQueue() {
-  const list = document.getElementById("taskQueueList");
-  const empty = document.getElementById("taskQueueEmpty");
+  document.getElementById("taskQueueList").innerHTML = "";
+  document.getElementById("taskQueueEmpty").classList.add("hidden");
+
   const unavailable = document.getElementById("taskQueueUnavailable");
-  const filters = document.getElementById("taskQueueFilters");
-
-  if (!isOwnerMode()) {
-    list.innerHTML = "";
-    empty.classList.add("hidden");
-    filters.classList.add("hidden");
-    unavailable.textContent = "Доступно после входа владельца.";
-    unavailable.classList.remove("hidden");
-    return;
-  }
-
-  if (state.taskQueue.unavailable) {
-    list.innerHTML = "";
-    empty.classList.add("hidden");
-    filters.classList.add("hidden");
-    unavailable.textContent = "Источник задач пока не подключён.";
-    unavailable.classList.remove("hidden");
-    return;
-  }
-
-  unavailable.classList.add("hidden");
-
-  const items = state.taskQueue.items || [];
-  if (items.length === 0 && !state.taskQueue.projectFilter && !state.taskQueue.statusFilter) {
-    filters.classList.add("hidden");
-    list.innerHTML = "";
-    empty.classList.remove("hidden");
-    return;
-  }
-
-  filters.classList.remove("hidden");
-
-  const filtered = items.filter((t) => {
-    if (state.taskQueue.projectFilter && t.project !== state.taskQueue.projectFilter) return false;
-    if (state.taskQueue.statusFilter && t.status !== state.taskQueue.statusFilter) return false;
-    return true;
-  });
-
-  empty.classList.toggle("hidden", filtered.length > 0);
-  list.innerHTML = filtered
-    .map(
-      (t) => `
-    <div class="task-row">
-      <div class="task-row__title">${escapeHtml(t.title)}</div>
-      <div class="task-row__meta">
-        <span>${escapeHtml(t.project)}</span>
-        <span>${escapeHtml(t.assignee || "—")}</span>
-        <span>${escapeHtml(t.status)}</span>
-      </div>
-    </div>
-  `
-    )
-    .join("");
-}
-
-function populateTaskQueueFilters() {
-  const items = state.taskQueue.items || [];
-  const projects = [...new Set(items.map((t) => t.project))];
-  const statuses = [...new Set(items.map((t) => t.status))];
-
-  const projectSelect = document.getElementById("taskQueueProjectFilter");
-  const statusSelect = document.getElementById("taskQueueStatusFilter");
-
-  projectSelect.innerHTML =
-    `<option value="">Все проекты</option>` + projects.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("");
-  statusSelect.innerHTML =
-    `<option value="">Все статусы</option>` + statuses.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
-}
-
-async function fetchTaskQueue() {
-  if (!isOwnerMode()) {
-    renderTaskQueue();
-    return;
-  }
-  const token = getOwnerToken();
-  if (!token) return;
-
-  const query = new URLSearchParams();
-  if (state.taskQueue.projectFilter) query.set("project", state.taskQueue.projectFilter);
-  if (state.taskQueue.statusFilter) query.set("status", state.taskQueue.statusFilter);
-  const url = query.toString() ? `${TASKS_URL}?${query}` : TASKS_URL;
-
-  try {
-    const response = await fetch(url, { headers: apiHeaders(token) });
-    if (response.status === 404) {
-      state.taskQueue.unavailable = true;
-      renderTaskQueue();
-      return;
-    }
-    if (!response.ok) {
-      renderTaskQueue();
-      return;
-    }
-    const payload = await response.json();
-    state.taskQueue.unavailable = false;
-    state.taskQueue.items = Array.isArray(payload.tasks) ? payload.tasks : Array.isArray(payload) ? payload : [];
-    populateTaskQueueFilters();
-    renderTaskQueue();
-  } catch {
-    renderTaskQueue();
-  }
-}
-
-function setupTaskQueueControls() {
-  document.getElementById("taskQueueProjectFilter").addEventListener("change", (e) => {
-    state.taskQueue.projectFilter = e.target.value;
-    renderTaskQueue();
-  });
-  document.getElementById("taskQueueStatusFilter").addEventListener("change", (e) => {
-    state.taskQueue.statusFilter = e.target.value;
-    renderTaskQueue();
-  });
+  unavailable.textContent = "Источник задач пока не подключён.";
+  unavailable.classList.remove("hidden");
 }
 
 /* =========================================================
@@ -803,7 +698,6 @@ async function refreshDashboardData() {
 async function handleManualRefresh() {
   await refreshDashboardData();
   await fetchWorkTimeSummary();
-  await fetchTaskQueue();
 }
 
 function startAutoRefresh() {
@@ -964,7 +858,6 @@ function setupEventListeners() {
   });
 
   setupWorkTimeControls();
-  setupTaskQueueControls();
 }
 
 /* ---------------------- Offline / PWA / установка ---------------------- */
@@ -1090,7 +983,6 @@ async function init() {
   renderTaskQueue();
   if (isOwnerMode()) {
     fetchWorkTimeSummary();
-    fetchTaskQueue();
   }
 
   document.getElementById("chatWithCommunicatorBtn").addEventListener("click", handleCommunicatorChatClick);

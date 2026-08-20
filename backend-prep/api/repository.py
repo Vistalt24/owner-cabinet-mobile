@@ -78,17 +78,11 @@ class SqliteRepository:
     -- атомарно гарантирует единственную активную сессию на уровне БД.
     CREATE UNIQUE INDEX IF NOT EXISTS one_active_session_per_owner
         ON work_sessions (owner_id) WHERE status = 'ACTIVE';
-
-    CREATE TABLE IF NOT EXISTS tasks (
-        id          TEXT PRIMARY KEY,
-        title       TEXT NOT NULL,
-        project     TEXT NOT NULL,
-        assignee    TEXT,
-        status      TEXT NOT NULL,
-        updated_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-        source      TEXT NOT NULL DEFAULT 'owner_cabinet_local'
-    );
     """
+    # Таблица tasks сознательно НЕ создаётся здесь и нигде в этом файле —
+    # очередь задач принадлежит Core/рабочей памяти Коммуникатора по
+    # архитектурному решению владельца; Кабинет не заводит своё хранилище
+    # задач до утверждения контракта синхронизации.
 
     def __init__(self, path: str = ":memory:"):
         # timeout + busy_timeout: под конкурентной записью от двух потоков
@@ -298,23 +292,8 @@ class SqliteRepository:
 
         return total
 
-    # ------------------------------------------------------------------
-    # Очередь задач (read-only зеркало — см. DEPLOYMENT_NOTES.md о способе
-    # подключения рабочей памяти Коммуникатора)
-    # ------------------------------------------------------------------
-
-    def list_tasks(self, project: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
-        query = "SELECT * FROM tasks WHERE 1=1"
-        params: list[str] = []
-        if project:
-            query += " AND project = ?"
-            params.append(project)
-        if status:
-            query += " AND status = ?"
-            params.append(status)
-        query += " ORDER BY updated_at DESC"
-        rows = self.conn.execute(query, params).fetchall()
-        return [dict(r) for r in rows]
+    # Очередь задач: list_tasks() здесь намеренно нет — см. app.py, раздел
+    # "Очередь задач" и DEPLOYMENT_NOTES.md.
 
 
 class PostgresRepository:
@@ -499,20 +478,5 @@ class PostgresRepository:
 
             return total
 
-    # ------------------------------------------------------------------
-    # Очередь задач
-    # ------------------------------------------------------------------
-
-    def list_tasks(self, project: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
-        query = "SELECT * FROM owner_cabinet.tasks WHERE TRUE"
-        params: list[str] = []
-        if project:
-            query += " AND project = %s"
-            params.append(project)
-        if status:
-            query += " AND status = %s"
-            params.append(status)
-        query += " ORDER BY updated_at DESC"
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(query, params)
-            return [dict(r) for r in cur.fetchall()]
+    # Очередь задач: list_tasks() здесь намеренно нет — см. app.py, раздел
+    # "Очередь задач" и DEPLOYMENT_NOTES.md.

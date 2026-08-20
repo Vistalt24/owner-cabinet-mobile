@@ -98,15 +98,13 @@
       <span class="owner-requests-row__count" id="ownerRequestsRowCount">0</span>
     </button>
 
-    <!-- ==================== ОЧЕРЕДЬ ЗАДАЧ ==================== -->
+    <!-- ==================== ОЧЕРЕДЬ ЗАДАЧ ====================
+         Сознательно без фильтров и без обращения к API — очередь задач
+         принадлежит Core/рабочей памяти Коммуникатора, Кабинет пока не
+         заводит собственное хранилище (см. docs/memory/STATUS.md). -->
     <section class="section task-queue-section" aria-labelledby="taskQueueTitle">
       <div class="section__header">
         <h2 id="taskQueueTitle" class="section-title">Очередь задач</h2>
-      </div>
-
-      <div class="task-queue__filters hidden" id="taskQueueFilters">
-        <select id="taskQueueProjectFilter" class="work-time__period-select" aria-label="Проект"></select>
-        <select id="taskQueueStatusFilter" class="work-time__period-select" aria-label="Статус"></select>
       </div>
 
       <div class="task-queue__list" id="taskQueueList"></div>
