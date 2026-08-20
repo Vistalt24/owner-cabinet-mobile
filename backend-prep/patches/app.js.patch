@@ -1,0 +1,247 @@
+Точечный патч app.js — ТОЛЬКО источник данных и обработчики.
+Ни HTML, ни CSS, ни разметка, ни цвета, ни расположение элементов не меняются.
+НЕ ПРИМЕНЁН к рабочему файлу.
+
+ВАЖНОЕ ИЗМЕНЕНИЕ по сравнению с прошлой версией патча: GET /dashboard
+больше не публичный — теперь тоже требует OWNER_TOKEN. Значит, обычный
+посетитель публичной страницы (без токена) должен по-прежнему видеть
+демо-данные МОЛЧА, без всплывающего окна при каждой загрузке — иначе
+любой случайный посетитель GitHub Pages увидит запрос токена, что и
+навязчиво, и раскрывает сам факт существования защищённого API.
+
+Решение: вход владельца — через одноразовый маркер в адресе страницы
+(?owner=1), известный только владельцу. Без этого параметра при
+отсутствующем токене Кабинет просто ведёт себя как раньше (демо).
+Никакого нового постоянного визуального элемента интерфейса не добавляется.
+=================================================================================
+
+--- 1) Новые константы ---
+Место: сразу после API_DASHBOARD_URL/API_TIMEOUT_MS (около строки 55).
+
+@@
+ const API_DASHBOARD_URL = "/api/dashboard";
+ const API_TIMEOUT_MS = 2500;
++
++/** Единственное место с адресом Owner Cabinet API. Пустая строка = API
++ *  ещё не развёрнут — тогда всё остаётся текущей локальной демонстрацией. */
++const OWNER_CABINET_API_URL = ""; // заполнить после реального деплоя
++
++/** Ключ sessionStorage: временный токен владельца. НЕ localStorage —
++ *  токен живёт только до закрытия вкладки, нигде не логируется. */
++const OWNER_TOKEN_SESSION_KEY = "communicator_owner_token";
++
++/** Маркер в URL, включающий разовый запрос токена владельца.
++ *  Пример: https://vistalt24.github.io/owner-cabinet-mobile/?owner=1 */
++const OWNER_LOGIN_QUERY_PARAM = "owner";
+
+
+--- 2) loadData(): реальный API, только если у нас есть OWNER_TOKEN ---
+Место: строки 155–179 (вся функция loadData).
+
+@@ async function loadData() {
+-  let source = "demo";
+-
+-  try {
+-    const controller = new AbortController();
+-    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+-
+-    const response = await fetch(API_DASHBOARD_URL, { signal: controller.signal });
+-    clearTimeout(timeoutId);
+-
+-    if (response.ok) {
+-      const payload = await response.json();
+-      source = payload && payload.meta && payload.meta.source === "live" ? "live" : "demo";
+-    }
+-  } catch (error) {
+-    source = "demo";
+-  }
+-
+-  return {
+-    meta: { source },
+-    workspaces: getDemoWorkspaces(),
+-    ownerRequests: getDemoOwnerRequests(),
+-    events: getDemoEvents(),
+-  };
+-}
++  const demoFallback = () => ({
++    meta: { source: "demo" },
++    workspaces: getDemoWorkspaces(),
++    ownerRequests: getDemoOwnerRequests(),
++    events: getDemoEvents(),
++  });
++
++  if (!OWNER_CABINET_API_URL) return demoFallback();
++
++  let token = getOwnerToken();
++
++  // Одноразовый маркер в адресе — единственный способ запросить токен;
++  // без него молча остаёмся на демо-данных, ничего не спрашивая.
++  const params = new URLSearchParams(window.location.search);
++  if (!token && params.get(OWNER_LOGIN_QUERY_PARAM) === "1") {
++    token = await promptForOwnerToken();
++  }
++
++  if (!token) return demoFallback();
++
++  try {
++    const controller = new AbortController();
++    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
++
++    const response = await fetch(`${OWNER_CABINET_API_URL}/dashboard`, {
++      headers: { Authorization: `Bearer ${token}` },
++      signal: controller.signal,
++    });
++    clearTimeout(timeoutId);
++
++    if (response.status === 401) {
++      // Токен отозван/неверен — не повторяем его молча раз за разом.
++      try { sessionStorage.removeItem(OWNER_TOKEN_SESSION_KEY); } catch (e) {}
++      return demoFallback();
++    }
++    if (!response.ok) throw new Error(`API вернул статус ${response.status}`);
++
++    return await response.json(); // { meta, workspaces, ownerRequests, events }
++  } catch (error) {
++    return demoFallback();
++  }
++}
+
+
+--- 3) Новые вспомогательные функции: токен владельца и operation_id ---
+Место: сразу после loadData(), перед "2. СОСТОЯНИЕ ЭКРАНА".
+
++function getOwnerToken() {
++  try {
++    return sessionStorage.getItem(OWNER_TOKEN_SESSION_KEY);
++  } catch (error) {
++    return null;
++  }
++}
++
++function promptForOwnerToken() {
++  return new Promise((resolve) => {
++    openModal(
++      "Подтверждение владельца",
++      `<p>Введите временный ключ владельца, чтобы видеть реальные запросы.</p>
++       <input type="password" id="ownerTokenInput" class="btn" style="width:100%;" />
++       <button type="button" class="btn btn--primary" id="ownerTokenSubmit">Сохранить</button>`
++    );
++    document.getElementById("ownerTokenSubmit").addEventListener("click", () => {
++      const value = document.getElementById("ownerTokenInput").value.trim();
++      if (value) {
++        try {
++          sessionStorage.setItem(OWNER_TOKEN_SESSION_KEY, value);
++        } catch (error) {
++          // sessionStorage недоступен — токен просто не сохранится между кликами.
++        }
++      }
++      closeModal();
++      resolve(value || null);
++    });
++  });
++}
++
++function generateOperationId() {
++  return crypto.randomUUID();
++}
+
+
+--- 4) resolveOwnerRequest/handleOwnerRequestAccept/Reject: реальный POST ---
+Место: строки 351–399, заменяют текущую полностью локальную реализацию.
+Дополнительно: ответ возможен, только когда мы реально смотрим live-данные
+(state.data.meta.source === "live") — на демо-карточках (фейковые id)
+реальный POST не отправляется вообще, чтобы не слать заведомо
+несуществующий request_id на сервер.
+
+@@
+-function resolveOwnerRequest(id, status) {
+-  const req = state.data.ownerRequests.find((r) => r.id === id);
+-  if (!req || req.status !== "ASK") return null;
+-
+-  req.status = status;
+-  req.answeredAt = new Date().toISOString();
+-  return req;
+-}
++async function submitOwnerAnswer(id, answer) {
++  let token = getOwnerToken();
++  if (!token) token = await promptForOwnerToken();
++  if (!token) return { ok: false, reason: "no_token" };
++
++  try {
++    const response = await fetch(`${OWNER_CABINET_API_URL}/owner-requests/${id}/answer`, {
++      method: "POST",
++      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
++      body: JSON.stringify({ answer, operation_id: generateOperationId() }),
++    });
++
++    if (response.status === 401) {
++      try { sessionStorage.removeItem(OWNER_TOKEN_SESSION_KEY); } catch (e) {}
++      return { ok: false, reason: "unauthorized" };
++    }
++    if (response.status === 403) {
++      return { ok: false, reason: "forbidden" };
++    }
++    if (response.status === 409) {
++      return { ok: false, reason: "state_conflict" };
++    }
++    if (!response.ok) {
++      return { ok: false, reason: "network" };
++    }
++
++    return { ok: true, body: await response.json() };
++  } catch (error) {
++    return { ok: false, reason: "network" };
++  }
++}
++
++function showOwnerAnswerError(reason) {
++  const messages = {
++    no_token: "Нужен ключ владельца, чтобы отвечать на запросы.",
++    unauthorized: "Ключ владельца недействителен. Введите его заново.",
++    forbidden: "Этот ключ не имеет прав отвечать на запросы.",
++    state_conflict: "Запрос уже был отвечен — экран обновлён до актуального состояния.",
++    network: "Не удалось отправить ответ — соединение недоступно, попробуйте ещё раз.",
++  };
++  openModal("Не удалось сохранить решение", `<p>${messages[reason] || "Неизвестная ошибка."}</p>`);
++}
+
+@@
+-function handleOwnerRequestAccept(id) { ... }
+-function handleOwnerRequestReject(id) { ... }
++async function handleOwnerRequestAnswer(id, answer) {
++  const isLive = OWNER_CABINET_API_URL && state.data.meta && state.data.meta.source === "live";
++
++  if (!isLive) {
++    // Демо-режим (нет API либо мы не авторизованы как владелец) —
++    // прежнее чисто локальное поведение без изменений.
++    const req = state.data.ownerRequests.find((r) => r.id === id);
++    if (!req || req.status !== "ASK") return;
++    req.status = answer;
++    req.answeredAt = new Date().toISOString();
++    finishOwnerRequestUpdate();
++    return;
++  }
++
++  const result = await submitOwnerAnswer(id, answer);
++  if (!result.ok) {
++    showOwnerAnswerError(result.reason);
++    if (result.reason === "state_conflict") {
++      state.data = await loadData();
++      renderAll();
++    }
++    return;
++  }
++
++  // Подтверждено сервером — перечитываем состояние с сервера, не
++  // оптимистично, чтобы не разойтись с Neon.
++  state.data = await loadData();
++  renderAll();
++}
++
++function handleOwnerRequestAccept(id) { handleOwnerRequestAnswer(id, "ACCEPTED"); }
++function handleOwnerRequestReject(id) { handleOwnerRequestAnswer(id, "REJECTED"); }
+
+
+--- 5) service-worker.js ---
+Правка не требуется — чужой origin уже не кэшируется. Обычное повышение
+CACHE_NAME при следующем реальном деплое app.js (v5 -> v6).

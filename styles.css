@@ -129,15 +129,33 @@ button {
   z-index: 10;
 }
 
-.topbar__brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
 .topbar__title {
   font-size: 1.4rem;
   letter-spacing: -0.01em;
+}
+
+.topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.requests-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.requests-btn:hover {
+  background: var(--color-gray-bg);
 }
 
 /* Красный кружок: общее число нерешённых запросов владельцу (без ограничения). */
@@ -145,14 +163,33 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 26px;
-  height: 26px;
-  padding: 0 8px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
   border-radius: 999px;
   background: var(--color-red);
   color: #fff;
-  font-size: 0.9rem;
+  font-size: 0.82rem;
   font-weight: 700;
+}
+
+.sync-status {
+  margin: 0;
+  padding: 6px 32px;
+  font-size: 0.82rem;
+  color: var(--color-text-faint);
+  text-align: right;
+}
+
+.sync-status.sync-status--error {
+  color: var(--color-orange);
+  font-weight: 600;
+}
+
+@media (max-width: 900px) {
+  .sync-status {
+    padding: 6px 20px;
+  }
 }
 
 .refresh-icon-btn {
@@ -305,17 +342,30 @@ button {
   font-size: 1.02rem;
 }
 
+.workspace-card__subtitle {
+  font-size: 0.8rem;
+  color: var(--color-text-faint);
+  margin-top: -2px;
+}
+
 .workspace-card__line {
   font-size: 0.92rem;
   color: var(--color-text-muted);
   line-height: 1.4;
 }
 
+.workspace-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+}
+
 .work-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-top: 2px;
   font-size: 0.82rem;
   font-weight: 700;
 }
@@ -332,26 +382,64 @@ button {
 .work-status-waiting { color: var(--color-gray); }
 .work-status-stopped { color: var(--color-orange); }
 .work-status-done { color: var(--color-primary); }
+.work-status-limit { color: var(--color-orange); }
 
-/* Постоянные цвета участников: левая граница + цвет имени + фон значка. */
-.workspace-communicator { border-left-color: var(--color-communicator); }
+/* Оговорка: пока это не статус в реальном времени, а фиксированный
+   текст с backend — честно помечено при наведении/для скринридера. */
+.workspace-card__static-note {
+  font-size: 0.72rem;
+  color: var(--color-text-faint);
+}
+
+/* Постоянные цвета участников: заливка всей карточки (лёгкая), не только круг. */
+.workspace-communicator { background: var(--color-communicator-bg); border-left-color: var(--color-communicator); }
 .workspace-communicator .workspace-card__name { color: var(--color-communicator); }
-.workspace-communicator .workspace-card__avatar { background: var(--color-communicator-bg); color: var(--color-communicator); }
+.workspace-communicator .workspace-card__avatar { background: var(--color-surface); color: var(--color-communicator); }
 
-.workspace-steven { border-left-color: var(--color-steven); }
+.workspace-steven { background: var(--color-steven-bg); border-left-color: var(--color-steven); }
 .workspace-steven .workspace-card__name { color: var(--color-steven); }
-.workspace-steven .workspace-card__avatar { background: var(--color-steven-bg); color: var(--color-steven); }
+.workspace-steven .workspace-card__avatar { background: var(--color-surface); color: var(--color-steven); }
 
-.workspace-oleg { border-left-color: var(--color-oleg); }
+.workspace-oleg { background: var(--color-oleg-bg); border-left-color: var(--color-oleg); }
 .workspace-oleg .workspace-card__name { color: var(--color-oleg); }
-.workspace-oleg .workspace-card__avatar { background: var(--color-oleg-bg); color: var(--color-oleg); }
+.workspace-oleg .workspace-card__avatar { background: var(--color-surface); color: var(--color-oleg); }
 
-/* ---------------------- Запросы владельцу ---------------------- */
+/* ---------------------- Требуется моё решение (компактная строка) ---------------------- */
 
-.owner-requests-section {
+.owner-requests-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
   border: 1px solid var(--color-red);
   background: var(--color-red-bg);
+  color: var(--color-text);
+  padding: 14px 18px;
+  border-radius: var(--radius-lg);
+  font-size: 0.98rem;
+  font-weight: 600;
+  text-align: left;
 }
+
+.owner-requests-row:hover {
+  filter: brightness(0.98);
+}
+
+.owner-requests-row__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--color-red);
+  color: #fff;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+/* ---------------------- Запросы владельцу (внутри модального окна) ---------------------- */
 
 .owner-requests-list {
   display: flex;
@@ -424,6 +512,113 @@ button {
     flex: 1 1 auto;
     min-height: 44px;
   }
+}
+
+/* ---------------------- Рабочее время ---------------------- */
+
+.work-time__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.work-time__status {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.work-time__totals {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.work-time__total {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+}
+
+.work-time__total-label {
+  font-size: 0.78rem;
+  color: var(--color-text-faint);
+}
+
+.work-time__total-value {
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.work-time__period {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.work-time__period-select,
+.work-time__period-input {
+  font-family: inherit;
+  font-size: 0.88rem;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.work-time__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.work-time__updated {
+  font-size: 0.8rem;
+  color: var(--color-text-faint);
+}
+
+/* ---------------------- Очередь задач ---------------------- */
+
+.task-queue__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.task-queue__list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.task-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+}
+
+.task-row__title {
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.task-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 0.82rem;
+  color: var(--color-text-muted);
 }
 
 /* ---------------------- Последние события ---------------------- */
@@ -575,7 +770,7 @@ button {
 
 .chat-btn {
   position: fixed;
-  left: 20px;
+  right: 20px;
   bottom: 20px;
   z-index: 50;
   width: 52px;
@@ -619,7 +814,7 @@ button {
   }
 
   .chat-btn {
-    left: 16px;
+    right: 16px;
     bottom: 16px;
   }
 }

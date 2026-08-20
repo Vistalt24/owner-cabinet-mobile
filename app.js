@@ -3,9 +3,7 @@
    -----------------------------------------------------------
    Файл разбит на четыре части:
      1. ДАННЫЕ    — участники, справочники, демонстрационные данные.
-                    Позже здесь появится обращение к реальному
-                    API Коммуникатора вместо демо-генераторов.
-     2. СОСТОЯНИЕ — текущее состояние экрана (фильтр даты и т.п.).
+     2. СОСТОЯНИЕ — текущее состояние экрана.
      3. РЕНДЕР    — функции отрисовки блоков интерфейса.
      4. ОБРАБОТЧИКИ И PWA — клики, обновление, офлайн, установка.
    ========================================================= */
@@ -17,21 +15,20 @@
 /**
  * Три видимых участника. Коммуникатор — это Генерал, который управляет
  * всей работой и общается с владельцем, а не отдельная программа/машина.
- * Внутренние агенты, критики, тестировщики в Кабинете не показываются —
- * их вопросы сначала получает соответствующий Claude или Коммуникатор.
  */
 const WORKSPACE_META = {
-  communicator: { name: "Коммуникатор", genitive: "Коммуникатора", initial: "К", cssClass: "workspace-communicator" },
-  steven: { name: "Стивен", genitive: "Стивена", initial: "С", cssClass: "workspace-steven" },
-  oleg: { name: "Олег", genitive: "Олега", initial: "О", cssClass: "workspace-oleg" },
+  communicator: { name: "Коммуникатор", genitive: "Коммуникатора", initial: "К", cssClass: "workspace-communicator", subtitle: "" },
+  steven: { name: "Стивен", genitive: "Стивена", initial: "С", cssClass: "workspace-steven", subtitle: "ПК-1 · Student" },
+  oleg: { name: "Олег", genitive: "Олега", initial: "О", cssClass: "workspace-oleg", subtitle: "ПК-2 · Connect" },
 };
 
-/** Короткий статус карточки участника: работает / ожидает / остановлен / завершил. */
+/** Короткий статус карточки участника. LIMIT — отдельный статус, не путать со STOPPED. */
 const WORK_STATUS_META = {
   RUNNING: { label: "работает", cssClass: "work-status-running" },
   WAITING: { label: "ожидает", cssClass: "work-status-waiting" },
   STOPPED: { label: "остановлен", cssClass: "work-status-stopped" },
   DONE: { label: "завершил", cssClass: "work-status-done" },
+  LIMIT: { label: "Достигнут лимит Claude", cssClass: "work-status-limit" },
 };
 
 /** Адрес локального read-only API. Тот же источник, что раздаёт кабинет. */
@@ -42,10 +39,21 @@ const OWNER_TOKEN_SESSION_KEY = "communicator_owner_token";
 const OWNER_LOGIN_QUERY_PARAM = "owner";
 
 /**
+ * Рабочее время и очередь задач — минимальный контракт (см. docs/memory/STATUS.md
+ * в репозитории Коммуникатора). Backend для этих путей пока не развёрнут на
+ * живом хостинге — запросы честно завершатся ошибкой/404, интерфейс покажет
+ * "источник не подключён", а не придуманные данные.
+ */
+const WORK_SESSIONS_START_URL = `${OWNER_CABINET_API_URL}/work-sessions/start`;
+const WORK_SESSIONS_STOP_URL = `${OWNER_CABINET_API_URL}/work-sessions/stop`;
+const WORK_SESSIONS_SUMMARY_URL = `${OWNER_CABINET_API_URL}/work-sessions/summary`;
+const TASKS_URL = `${OWNER_CABINET_API_URL}/tasks`;
+
+const AUTO_REFRESH_INTERVAL_MS = 30000;
+const WORK_TIME_TICK_INTERVAL_MS = 1000;
+
+/**
  * Единственное место для ссылки на проект ChatGPT ("Коммуникатор").
- * Если значение когда-либо снова станет пустым, кнопка "Поговорить с
- * Коммуникатором" покажет объясняющее сообщение вместо перехода по
- * несуществующей ссылке (см. handleCommunicatorChatClick ниже).
  */
 const COMMUNICATOR_CHAT_URL =
   "https://chatgpt.com/g/g-p-6a85d890fc048191bf952fc7fd2f065c-kommunikator/project";
@@ -63,8 +71,9 @@ function minutesAgo(min) {
 }
 
 /**
- * Демонстрационные карточки "Сейчас выполняется".
- * Полностью локальные данные — не приходят из /api/dashboard.
+ * Демонстрационные карточки "Сейчас выполняется". Полностью локальные
+ * данные — используются только когда владелец не авторизован (?owner=1
+ * не открыт или ключ не введён).
  */
 function getDemoWorkspaces() {
   return [
@@ -75,8 +84,7 @@ function getDemoWorkspaces() {
     },
     {
       id: "steven",
-      status: "STOPPED",
-      // Ровно по требованию: без названия задачи, рекомендаций и объяснений.
+      status: "LIMIT",
       line: "Стивен достиг лимита. Работа остановлена.",
     },
     {
@@ -88,11 +96,8 @@ function getDemoWorkspaces() {
 }
 
 /**
- * Демонстрационные запросы владельцу. Ограничения "максимум два запроса"
- * больше нет — запросов может быть сколько угодно. Каждый относится ровно
- * к одному из трёх участников (communicator/steven/oleg). Остановка по
- * лимиту сюда НЕ попадает — Коммуникатор контролирует её самостоятельно,
- * без вопроса владельцу.
+ * Демонстрационные запросы владельцу. Каждый относится ровно к одному из
+ * трёх участников (communicator/steven/oleg).
  */
 function getDemoOwnerRequests() {
   return [
@@ -126,12 +131,7 @@ function getDemoOwnerRequests() {
   ];
 }
 
-/**
- * Демонстрационные события. У каждого события есть автор (actor) — один
- * из трёх участников. События Коммуникатора обязательны наравне с
- * событиями Стивена и Олега — владелец должен видеть не только работу
- * Claude, но и что организовал, проверил или остановил Коммуникатор.
- */
+/** Демонстрационные события. У каждого события есть автор (actor). */
 function getDemoEvents() {
   return [
     { id: "e1", actor: "oleg", text: "Олег начал задачу «Подключить кнопку «Поговорить с Коммуникатором»»", time: minutesAgo(2) },
@@ -142,21 +142,23 @@ function getDemoEvents() {
     { id: "e6", actor: "communicator", text: "Коммуникатор принял результат по задаче «Синхронизировать историю событий»", time: minutesAgo(40) },
     { id: "e7", actor: "oleg", text: "Олег завершил задачу «Подготовить структуру README»", time: minutesAgo(95) },
     { id: "e8", actor: "steven", text: "Стивен начал задачу «Реализовать экран логина»", time: minutesAgo(140) },
-    // события за вчера — для проверки выбора даты
     { id: "e9", actor: "oleg", text: "Олег завершил задачу «Создание Кабинета владельца»", time: minutesAgo(60 * 24 + 30) },
     { id: "e10", actor: "communicator", text: "Коммуникатор подвёл итоги дня", time: minutesAgo(60 * 24 + 45) },
   ];
 }
 
 /**
- * Точка подключения read-only API Коммуникатора.
- * Кабинет по-прежнему пытается получить /api/dashboard (это ничего не
- * ломает и не требует правок backend), но участники, запросы владельцу
- * и события на этом этапе — полностью локальная демонстрация: реального
- * источника (heartbeat, Neon, push) пока нет ни для одного из них.
+ * Демо-данные кэшируются на время сессии страницы (не пересоздаются на
+ * каждый refresh/автообновление) — иначе автообновление каждые 30 секунд
+ * незаметно "воскрешало" бы уже отвеченные демо-запросы обратно в ASK.
  */
+let demoDataCache = null;
+
 function demoData() {
-  return { meta: { source: "demo" }, workspaces: getDemoWorkspaces(), ownerRequests: getDemoOwnerRequests(), events: getDemoEvents() };
+  if (!demoDataCache) {
+    demoDataCache = { meta: { source: "demo" }, workspaces: getDemoWorkspaces(), ownerRequests: getDemoOwnerRequests(), events: getDemoEvents() };
+  }
+  return demoDataCache;
 }
 
 function unavailableLiveData() {
@@ -176,13 +178,19 @@ function getOwnerToken() {
   try { return sessionStorage.getItem(OWNER_TOKEN_SESSION_KEY); } catch { return null; }
 }
 
+function isOwnerMode() {
+  const params = new URLSearchParams(window.location.search);
+  return params.get(OWNER_LOGIN_QUERY_PARAM) === "1" || Boolean(getOwnerToken());
+}
+
 function promptForOwnerToken() {
   return new Promise((resolve) => {
     openModal(
       "Подтверждение владельца",
       `<p>Введите временный ключ владельца, чтобы видеть реальные запросы.</p>
        <input type="password" id="ownerTokenInput" class="btn" style="width:100%;" autocomplete="off" />
-       <button type="button" class="btn btn--primary" id="ownerTokenSubmit">Продолжить</button>`
+       <button type="button" class="btn btn--primary" id="ownerTokenSubmit">Продолжить</button>`,
+      null
     );
     document.getElementById("ownerTokenSubmit").addEventListener("click", () => {
       const value = document.getElementById("ownerTokenInput").value.trim();
@@ -196,10 +204,10 @@ function promptForOwnerToken() {
 }
 
 async function loadData() {
-  const params = new URLSearchParams(window.location.search);
-  const ownerMode = params.get(OWNER_LOGIN_QUERY_PARAM) === "1" || Boolean(getOwnerToken());
+  const ownerMode = isOwnerMode();
   if (!ownerMode) return demoData();
 
+  const params = new URLSearchParams(window.location.search);
   let token = getOwnerToken();
   if (!token && params.get(OWNER_LOGIN_QUERY_PARAM) === "1") token = await promptForOwnerToken();
   if (!token) return demoData();
@@ -232,7 +240,30 @@ const state = {
   data: null,
   eventsFilterDate: null, // YYYY-MM-DD, выставляется в init()
   eventsVisibleCount: EVENTS_INITIAL_COUNT,
+  isMutating: false, // true во время Принять/Отклонить — блокирует автообновление
+  requestsPanelOpen: false,
+  workTime: {
+    active: false,
+    sessionId: null,
+    startedAtMs: null,
+    totals: { today: null, week: null, month: null },
+    period: "today",
+    customFrom: null,
+    customTo: null,
+    lastUpdatedAt: null,
+    unavailable: false,
+    busy: false,
+  },
+  taskQueue: {
+    items: null, // null = не загружено/недоступно, [] = загружено и пусто
+    unavailable: false,
+    projectFilter: "",
+    statusFilter: "",
+  },
 };
+
+let autoRefreshTimer = null;
+let workTimeTickTimer = null;
 
 /* =========================================================
    3. РЕНДЕР
@@ -258,7 +289,35 @@ function toDateInputValue(date) {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+function formatDurationSeconds(totalSeconds) {
+  if (totalSeconds == null) return "—";
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hh = String(Math.floor(s / 3600)).padStart(2, "0");
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return hh === "00" ? `${mm}:${ss}` : `${hh}:${mm}:${ss}`;
+}
+
+/* ---------------------- Синхронизация ---------------------- */
+
+function setSyncStatus(message, isError) {
+  const el = document.getElementById("syncStatus");
+  el.textContent = message;
+  el.classList.toggle("sync-status--error", Boolean(isError));
+}
+
+function markSyncSuccess() {
+  const now = new Date();
+  setSyncStatus(`Обновлено: ${formatTime(now.toISOString())}`, false);
+}
+
 /* ---------------------- Сейчас выполняется ---------------------- */
+
+function lastEventTimeFor(workspaceId) {
+  const events = (state.data.events || []).filter((e) => e.actor === workspaceId);
+  if (events.length === 0) return null;
+  return events.reduce((latest, e) => (new Date(e.time) > new Date(latest.time) ? e : latest)).time;
+}
 
 function renderWorkspaceCards() {
   const container = document.getElementById("workspaceCards");
@@ -267,6 +326,7 @@ function renderWorkspaceCards() {
   state.data.workspaces.forEach((ws) => {
     const meta = WORKSPACE_META[ws.id];
     const statusMeta = WORK_STATUS_META[ws.status] || { label: ws.status, cssClass: "" };
+    const lastEventTime = lastEventTimeFor(ws.id);
 
     const card = document.createElement("div");
     card.className = `workspace-card ${meta.cssClass}`;
@@ -274,12 +334,38 @@ function renderWorkspaceCards() {
       <div class="workspace-card__avatar" aria-hidden="true">${meta.initial}</div>
       <div class="workspace-card__body">
         <div class="workspace-card__name">${meta.name}</div>
+        ${meta.subtitle ? `<div class="workspace-card__subtitle">${meta.subtitle}</div>` : ""}
         <div class="workspace-card__line">${escapeHtml(ws.line)}</div>
-        <span class="work-status ${statusMeta.cssClass}">${statusMeta.label}</span>
+        <div class="workspace-card__footer">
+          <span class="work-status ${statusMeta.cssClass}">${statusMeta.label}</span>
+          <button type="button" class="btn btn--small" data-action="workspace-detail" data-id="${ws.id}">Подробнее</button>
+        </div>
+        ${lastEventTime ? `<span class="workspace-card__static-note">Последнее событие: ${formatTime(lastEventTime)}</span>` : ""}
       </div>
     `;
     container.appendChild(card);
   });
+}
+
+function openWorkspaceDetailModal(id) {
+  const ws = state.data.workspaces.find((w) => w.id === id);
+  const meta = WORKSPACE_META[id];
+  if (!ws || !meta) return;
+
+  const statusMeta = WORK_STATUS_META[ws.status] || { label: ws.status };
+  const lastEventTime = lastEventTimeFor(id);
+
+  const rows = [
+    modalRow("Статус", statusMeta.label),
+    lastEventTime ? modalRow("Последнее событие", formatTime(lastEventTime)) : "",
+  ].join("");
+
+  const note =
+    state.data.meta.source === "live"
+      ? `<p class="empty-state">Статус пока фиксированный на сервере, не в реальном времени — это честно отражает текущее ограничение, не «работает» без подтверждения.</p>`
+      : "";
+
+  openModal(meta.name, rows + `<p>${escapeHtml(ws.line)}</p>` + note, null);
 }
 
 /* ---------------------- Запросы владельцу ---------------------- */
@@ -288,13 +374,31 @@ function getAskOwnerRequests() {
   return state.data.ownerRequests.filter((r) => r.status === "ASK");
 }
 
-/** Красный кружок: общее число нерешённых запросов, без ограничения сверху. */
 function renderOwnerRequestsIndicator() {
-  const el = document.getElementById("ownerRequestsIndicator");
   const count = getAskOwnerRequests().length;
-  el.textContent = String(count);
-  el.classList.toggle("hidden", count === 0);
+
+  const topbarBtn = document.getElementById("topbarRequestsBtn");
+  const indicator = document.getElementById("ownerRequestsIndicator");
+  indicator.textContent = String(count);
+  indicator.classList.toggle("hidden", count === 0);
+  topbarBtn.classList.toggle("hidden", count === 0);
+
+  const row = document.getElementById("ownerRequestsRow");
+  const rowCount = document.getElementById("ownerRequestsRowCount");
+  rowCount.textContent = String(count);
+  row.classList.toggle("hidden", count === 0);
+
   updateAppBadge(count);
+
+  // Если панель запросов открыта — обновляем её содержимое на месте,
+  // а если запросов больше не осталось — закрываем панель сами.
+  if (state.requestsPanelOpen) {
+    if (count === 0) {
+      closeModal();
+    } else {
+      renderOwnerRequestsPanelBody();
+    }
+  }
 }
 
 function buildOwnerRequestCardHtml(req) {
@@ -315,14 +419,16 @@ function buildOwnerRequestCardHtml(req) {
   `;
 }
 
-/** Секция видна, только пока есть хотя бы один нерешённый запрос. */
-function renderOwnerRequestsSection() {
-  const section = document.getElementById("ownerRequestsSection");
-  const list = document.getElementById("ownerRequestsList");
+function renderOwnerRequestsPanelBody() {
   const active = getAskOwnerRequests();
+  document.getElementById("modalBody").innerHTML =
+    active.length > 0 ? active.map(buildOwnerRequestCardHtml).join("") : `<p class="empty-state">Запросов больше нет.</p>`;
+}
 
-  section.classList.toggle("hidden", active.length === 0);
-  list.innerHTML = active.map(buildOwnerRequestCardHtml).join("");
+/** Открывает панель со всеми реальными запросами (топбар "Запросы" и компактная строка ведут сюда). */
+function openOwnerRequestsPanel() {
+  openModal("Требуется моё решение", "", "requests");
+  renderOwnerRequestsPanelBody();
 }
 
 /* ---------------------- Последние события ---------------------- */
@@ -359,20 +465,21 @@ function renderEvents() {
 
 function renderAll() {
   renderWorkspaceCards();
-  renderOwnerRequestsSection();
   renderOwnerRequestsIndicator();
   renderEvents();
 }
 
-/* ---------------------- Модальное окно "Подробнее" ---------------------- */
+/* ---------------------- Модальное окно ---------------------- */
 
-function openModal(title, rowsHtml) {
+function openModal(title, bodyHtml, kind) {
+  state.requestsPanelOpen = kind === "requests";
   document.getElementById("modalTitle").textContent = title;
-  document.getElementById("modalBody").innerHTML = rowsHtml;
+  document.getElementById("modalBody").innerHTML = bodyHtml;
   document.getElementById("modalOverlay").classList.remove("hidden");
 }
 
 function closeModal() {
+  state.requestsPanelOpen = false;
   document.getElementById("modalOverlay").classList.add("hidden");
 }
 
@@ -388,33 +495,324 @@ function openOwnerRequestDetailModal(id) {
   const statusLabel = req.status === "ASK" ? "Ожидает ответа" : req.status === "ACCEPTED" ? "Принято" : "Отклонено";
 
   const rows = [modalRow("От кого", meta.name), modalRow("Статус", statusLabel)].join("");
-  openModal(`Запрос от ${meta.genitive}`, rows + `<p>${escapeHtml(req.detail || "")}</p>`);
+  openModal(`Запрос от ${meta.genitive}`, rows + `<p>${escapeHtml(req.detail || "")}</p>`, null);
+}
+
+/* ---------------------- Рабочее время ---------------------- */
+
+function apiHeaders(token) {
+  return { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+}
+
+function renderWorkTime() {
+  const body = document.getElementById("workTimeBody");
+  const unavailable = document.getElementById("workTimeUnavailable");
+
+  if (!isOwnerMode()) {
+    body.classList.add("hidden");
+    unavailable.textContent = "Доступно после входа владельца.";
+    unavailable.classList.remove("hidden");
+    return;
+  }
+
+  if (state.workTime.unavailable) {
+    body.classList.add("hidden");
+    unavailable.textContent = "Источник рабочего времени пока не подключён.";
+    unavailable.classList.remove("hidden");
+    return;
+  }
+
+  body.classList.remove("hidden");
+  unavailable.classList.add("hidden");
+
+  const statusEl = document.getElementById("workTimeStatus");
+  const toggleBtn = document.getElementById("workTimeToggleBtn");
+
+  if (state.workTime.active && state.workTime.startedAtMs) {
+    const elapsedSeconds = Math.floor((Date.now() - state.workTime.startedAtMs) / 1000);
+    statusEl.textContent = `Работаете: ${formatDurationSeconds(elapsedSeconds)}`;
+    toggleBtn.textContent = "Закончить работу";
+  } else {
+    statusEl.textContent = "Сейчас не работаете";
+    toggleBtn.textContent = "Начать работу";
+  }
+  toggleBtn.disabled = state.workTime.busy;
+
+  document.getElementById("workTimeTotalToday").textContent = formatDurationSeconds(state.workTime.totals.today);
+  document.getElementById("workTimeTotalWeek").textContent = formatDurationSeconds(state.workTime.totals.week);
+  document.getElementById("workTimeTotalMonth").textContent = formatDurationSeconds(state.workTime.totals.month);
+
+  document.getElementById("workTimeUpdated").textContent = state.workTime.lastUpdatedAt
+    ? `Обновлено: ${formatTime(state.workTime.lastUpdatedAt)}`
+    : "Обновлено: —";
+}
+
+function workTimeSummaryUrl() {
+  const p = state.workTime.period;
+  if (p === "custom" && state.workTime.customFrom && state.workTime.customTo) {
+    return `${WORK_SESSIONS_SUMMARY_URL}?from=${state.workTime.customFrom}&to=${state.workTime.customTo}`;
+  }
+  return `${WORK_SESSIONS_SUMMARY_URL}?period=${p === "custom" ? "today" : p}`;
+}
+
+async function fetchWorkTimeSummary() {
+  if (!isOwnerMode()) return;
+  const token = getOwnerToken();
+  if (!token) return;
+
+  try {
+    const response = await fetch(workTimeSummaryUrl(), { headers: apiHeaders(token) });
+    if (response.status === 404) {
+      state.workTime.unavailable = true;
+      renderWorkTime();
+      return;
+    }
+    if (!response.ok) {
+      // Сеть/сервер ответили ошибкой — старые данные остаются, только заметка.
+      renderWorkTime();
+      return;
+    }
+    const payload = await response.json();
+    state.workTime.unavailable = false;
+    state.workTime.totals = {
+      today: payload.today_seconds ?? payload.today ?? null,
+      week: payload.week_seconds ?? payload.week ?? null,
+      month: payload.month_seconds ?? payload.month ?? null,
+    };
+    if (payload.active_session) {
+      state.workTime.active = true;
+      state.workTime.sessionId = payload.active_session.id;
+      state.workTime.startedAtMs = new Date(payload.active_session.started_at).getTime();
+      startWorkTimeTicker();
+    } else {
+      state.workTime.active = false;
+      state.workTime.sessionId = null;
+      state.workTime.startedAtMs = null;
+      stopWorkTimeTicker();
+    }
+    state.workTime.lastUpdatedAt = new Date().toISOString();
+    renderWorkTime();
+  } catch {
+    renderWorkTime();
+  }
+}
+
+function startWorkTimeTicker() {
+  if (workTimeTickTimer) return;
+  workTimeTickTimer = setInterval(() => {
+    if (state.workTime.active) renderWorkTime();
+  }, WORK_TIME_TICK_INTERVAL_MS);
+}
+
+function stopWorkTimeTicker() {
+  if (workTimeTickTimer) {
+    clearInterval(workTimeTickTimer);
+    workTimeTickTimer = null;
+  }
+}
+
+async function handleWorkTimeToggle() {
+  const token = getOwnerToken();
+  if (!token || state.workTime.busy) return;
+
+  state.workTime.busy = true;
+  renderWorkTime();
+
+  const url = state.workTime.active ? WORK_SESSIONS_STOP_URL : WORK_SESSIONS_START_URL;
+  try {
+    const response = await fetch(url, { method: "POST", headers: apiHeaders(token) });
+    if (response.status === 404) {
+      state.workTime.unavailable = true;
+    } else if (response.ok) {
+      await fetchWorkTimeSummary();
+    } else {
+      setSyncStatus("Не удалось изменить рабочую сессию. Повторите позже.", true);
+    }
+  } catch {
+    setSyncStatus("Не удалось изменить рабочую сессию. Проверьте соединение.", true);
+  } finally {
+    state.workTime.busy = false;
+    renderWorkTime();
+  }
+}
+
+function setupWorkTimeControls() {
+  document.getElementById("workTimeToggleBtn").addEventListener("click", handleWorkTimeToggle);
+  document.getElementById("workTimeRefreshBtn").addEventListener("click", fetchWorkTimeSummary);
+
+  document.getElementById("workTimePeriodSelect").addEventListener("change", (e) => {
+    state.workTime.period = e.target.value;
+    const isCustom = state.workTime.period === "custom";
+    document.getElementById("workTimeFrom").classList.toggle("hidden", !isCustom);
+    document.getElementById("workTimeTo").classList.toggle("hidden", !isCustom);
+    if (!isCustom) fetchWorkTimeSummary();
+  });
+
+  document.getElementById("workTimeFrom").addEventListener("change", (e) => {
+    state.workTime.customFrom = e.target.value;
+    if (state.workTime.customFrom && state.workTime.customTo) fetchWorkTimeSummary();
+  });
+  document.getElementById("workTimeTo").addEventListener("change", (e) => {
+    state.workTime.customTo = e.target.value;
+    if (state.workTime.customFrom && state.workTime.customTo) fetchWorkTimeSummary();
+  });
+}
+
+/* ---------------------- Очередь задач ---------------------- */
+
+function renderTaskQueue() {
+  const list = document.getElementById("taskQueueList");
+  const empty = document.getElementById("taskQueueEmpty");
+  const unavailable = document.getElementById("taskQueueUnavailable");
+  const filters = document.getElementById("taskQueueFilters");
+
+  if (!isOwnerMode()) {
+    list.innerHTML = "";
+    empty.classList.add("hidden");
+    filters.classList.add("hidden");
+    unavailable.textContent = "Доступно после входа владельца.";
+    unavailable.classList.remove("hidden");
+    return;
+  }
+
+  if (state.taskQueue.unavailable) {
+    list.innerHTML = "";
+    empty.classList.add("hidden");
+    filters.classList.add("hidden");
+    unavailable.textContent = "Источник задач пока не подключён.";
+    unavailable.classList.remove("hidden");
+    return;
+  }
+
+  unavailable.classList.add("hidden");
+
+  const items = state.taskQueue.items || [];
+  if (items.length === 0 && !state.taskQueue.projectFilter && !state.taskQueue.statusFilter) {
+    filters.classList.add("hidden");
+    list.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+
+  filters.classList.remove("hidden");
+
+  const filtered = items.filter((t) => {
+    if (state.taskQueue.projectFilter && t.project !== state.taskQueue.projectFilter) return false;
+    if (state.taskQueue.statusFilter && t.status !== state.taskQueue.statusFilter) return false;
+    return true;
+  });
+
+  empty.classList.toggle("hidden", filtered.length > 0);
+  list.innerHTML = filtered
+    .map(
+      (t) => `
+    <div class="task-row">
+      <div class="task-row__title">${escapeHtml(t.title)}</div>
+      <div class="task-row__meta">
+        <span>${escapeHtml(t.project)}</span>
+        <span>${escapeHtml(t.assignee || "—")}</span>
+        <span>${escapeHtml(t.status)}</span>
+      </div>
+    </div>
+  `
+    )
+    .join("");
+}
+
+function populateTaskQueueFilters() {
+  const items = state.taskQueue.items || [];
+  const projects = [...new Set(items.map((t) => t.project))];
+  const statuses = [...new Set(items.map((t) => t.status))];
+
+  const projectSelect = document.getElementById("taskQueueProjectFilter");
+  const statusSelect = document.getElementById("taskQueueStatusFilter");
+
+  projectSelect.innerHTML =
+    `<option value="">Все проекты</option>` + projects.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("");
+  statusSelect.innerHTML =
+    `<option value="">Все статусы</option>` + statuses.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
+}
+
+async function fetchTaskQueue() {
+  if (!isOwnerMode()) {
+    renderTaskQueue();
+    return;
+  }
+  const token = getOwnerToken();
+  if (!token) return;
+
+  const query = new URLSearchParams();
+  if (state.taskQueue.projectFilter) query.set("project", state.taskQueue.projectFilter);
+  if (state.taskQueue.statusFilter) query.set("status", state.taskQueue.statusFilter);
+  const url = query.toString() ? `${TASKS_URL}?${query}` : TASKS_URL;
+
+  try {
+    const response = await fetch(url, { headers: apiHeaders(token) });
+    if (response.status === 404) {
+      state.taskQueue.unavailable = true;
+      renderTaskQueue();
+      return;
+    }
+    if (!response.ok) {
+      renderTaskQueue();
+      return;
+    }
+    const payload = await response.json();
+    state.taskQueue.unavailable = false;
+    state.taskQueue.items = Array.isArray(payload.tasks) ? payload.tasks : Array.isArray(payload) ? payload : [];
+    populateTaskQueueFilters();
+    renderTaskQueue();
+  } catch {
+    renderTaskQueue();
+  }
+}
+
+function setupTaskQueueControls() {
+  document.getElementById("taskQueueProjectFilter").addEventListener("change", (e) => {
+    state.taskQueue.projectFilter = e.target.value;
+    renderTaskQueue();
+  });
+  document.getElementById("taskQueueStatusFilter").addEventListener("change", (e) => {
+    state.taskQueue.statusFilter = e.target.value;
+    renderTaskQueue();
+  });
 }
 
 /* =========================================================
    4. ОБРАБОТЧИКИ И PWA
    ========================================================= */
 
-async function handleRefresh() {
-  state.data = await loadData();
-  state.eventsFilterDate = toDateInputValue(new Date());
-  state.eventsVisibleCount = EVENTS_INITIAL_COUNT;
-  document.getElementById("eventsDateFilter").value = state.eventsFilterDate;
-  renderAll();
+/** Общая точка обновления данных дашборда — используется и вручную, и автоматически.
+ *  Не сбрасывает выбранную дату событий и раскрытые блоки. */
+async function refreshDashboardData() {
+  if (state.isMutating) return;
+  try {
+    const fresh = await loadData();
+    state.data = fresh;
+    renderAll();
+    if (fresh.meta.source === "live" || fresh.meta.source === "demo") {
+      markSyncSuccess();
+    } else {
+      setSyncStatus("Не удалось обновить. Показаны последние данные.", true);
+    }
+  } catch {
+    setSyncStatus("Не удалось обновить. Показаны последние данные.", true);
+  }
 }
 
-/**
- * Ответ владельца на запрос (Принять/Отклонить). НЕ выполняет никаких
- * сетевых запросов и никаких реальных действий — только меняет состояние
- * в браузере. Повторный ответ на уже отвеченный запрос заблокирован.
- */
-function resolveOwnerRequest(id, status) {
-  const req = state.data.ownerRequests.find((r) => r.id === id);
-  if (!req || req.status !== "ASK") return null;
+async function handleManualRefresh() {
+  await refreshDashboardData();
+  await fetchWorkTimeSummary();
+  await fetchTaskQueue();
+}
 
-  req.status = status;
-  req.answeredAt = new Date().toISOString();
-  return req;
+function startAutoRefresh() {
+  if (autoRefreshTimer) return;
+  autoRefreshTimer = setInterval(() => {
+    if (state.isMutating) return;
+    refreshDashboardData();
+    fetchWorkTimeSummary();
+  }, AUTO_REFRESH_INTERVAL_MS);
 }
 
 function answerOperationId(id, answer) {
@@ -431,6 +829,15 @@ function answerOperationId(id, answer) {
   }
 }
 
+function resolveOwnerRequest(id, status) {
+  const req = state.data.ownerRequests.find((r) => r.id === id);
+  if (!req || req.status !== "ASK") return null;
+
+  req.status = status;
+  req.answeredAt = new Date().toISOString();
+  return req;
+}
+
 async function submitOwnerAnswer(id, answer) {
   const ownerToken = getOwnerToken();
   if (!ownerToken) return { ok: false, reason: "unauthorized" };
@@ -438,7 +845,7 @@ async function submitOwnerAnswer(id, answer) {
   try {
     const response = await fetch(`${OWNER_CABINET_API_URL}/owner-requests/${id}/answer`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${ownerToken}` },
+      headers: apiHeaders(ownerToken),
       body: JSON.stringify({ answer, operation_id: operation.value }),
     });
     if (response.ok) {
@@ -465,72 +872,45 @@ function showOwnerAnswerError(reason) {
     state_conflict: "На этот запрос уже ответили. Экран обновлён.",
     network: "Ответ не сохранён. Проверьте соединение и повторите.",
   };
-  openModal("Решение не сохранено", `<p>${messages[reason] || "Неизвестная ошибка."}</p>`);
+  openModal("Решение не сохранено", `<p>${messages[reason] || "Неизвестная ошибка."}</p>`, null);
 }
 
-function finishOwnerRequestUpdate() {
-  renderOwnerRequestsSection();
-  renderOwnerRequestsIndicator();
-  renderEvents();
-}
+async function handleOwnerRequestAnswer(id, answer) {
+  state.isMutating = true;
+  try {
+    if (state.data.meta.source === "live") {
+      const result = await submitOwnerAnswer(id, answer);
+      if (!result.ok) {
+        showOwnerAnswerError(result.reason);
+        return;
+      }
+      state.data = await loadData();
+      renderAll();
+      return;
+    }
 
-async function handleOwnerRequestAccept(id) {
-  if (state.data.meta.source === "live") {
-    const result = await submitOwnerAnswer(id, "ACCEPTED");
-    if (!result.ok) showOwnerAnswerError(result.reason);
-    state.data = await loadData();
+    const req = resolveOwnerRequest(id, answer);
+    if (!req) return;
+    const meta = WORKSPACE_META[req.workspace];
+    const verb = answer === "ACCEPTED" ? "принял" : "отклонил";
+    state.data.events.unshift({
+      id: `e-owner-request-${id}-${Date.now()}`,
+      actor: req.workspace,
+      text: `Владелец ${verb} запрос от ${meta.genitive}`,
+      time: req.answeredAt,
+    });
     renderAll();
-    return;
+  } finally {
+    state.isMutating = false;
   }
-  const req = resolveOwnerRequest(id, "ACCEPTED");
-  if (!req) return;
-
-  const meta = WORKSPACE_META[req.workspace];
-  state.data.events.unshift({
-    id: `e-owner-request-${id}-${Date.now()}`,
-    actor: req.workspace,
-    text: `Владелец принял решение по запросу от ${meta.genitive}`,
-    time: req.answeredAt,
-  });
-
-  finishOwnerRequestUpdate();
 }
 
-async function handleOwnerRequestReject(id) {
-  if (state.data.meta.source === "live") {
-    const result = await submitOwnerAnswer(id, "REJECTED");
-    if (!result.ok) showOwnerAnswerError(result.reason);
-    state.data = await loadData();
-    renderAll();
-    return;
-  }
-  const req = resolveOwnerRequest(id, "REJECTED");
-  if (!req) return;
-
-  const meta = WORKSPACE_META[req.workspace];
-  state.data.events.unshift({
-    id: `e-owner-request-${id}-${Date.now()}`,
-    actor: req.workspace,
-    text: `Владелец отклонил запрос от ${meta.genitive}`,
-    time: req.answeredAt,
-  });
-
-  finishOwnerRequestUpdate();
-}
-
-/**
- * Клик по "Поговорить с Коммуникатором": открывает проект ChatGPT в новой
- * вкладке/окне (window.open с target "_blank"), не заменяя текущий экран
- * кабинета и не добавляя никаких параметров к COMMUNICATOR_CHAT_URL.
- * На мобильных устройствах открытие через target="_blank" — стандартный
- * способ передать управление системному обработчику ссылки (Safari/ChatGPT).
- * Если ссылка не задана — только объясняющее сообщение, без перехода.
- */
 function handleCommunicatorChatClick() {
   if (!COMMUNICATOR_CHAT_URL) {
     openModal(
       "Поговорить с Коммуникатором",
-      `<p>Ссылка на Коммуникатор будет подключена после создания проекта ChatGPT.</p>`
+      `<p>Ссылка на Коммуникатор будет подключена после создания проекта ChatGPT.</p>`,
+      null
     );
     return;
   }
@@ -538,7 +918,9 @@ function handleCommunicatorChatClick() {
 }
 
 function setupEventListeners() {
-  document.getElementById("refreshBtn").addEventListener("click", handleRefresh);
+  document.getElementById("refreshBtn").addEventListener("click", handleManualRefresh);
+  document.getElementById("topbarRequestsBtn").addEventListener("click", openOwnerRequestsPanel);
+  document.getElementById("ownerRequestsRow").addEventListener("click", openOwnerRequestsPanel);
 
   document.getElementById("eventsDateFilter").addEventListener("change", (e) => {
     state.eventsFilterDate = e.target.value;
@@ -559,7 +941,6 @@ function setupEventListeners() {
     if (e.key === "Escape") closeModal();
   });
 
-  // Делегирование кликов по кнопкам, которые рендерятся динамически
   document.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-action]");
     if (!btn) return;
@@ -568,16 +949,22 @@ function setupEventListeners() {
 
     switch (action) {
       case "owner-request-accept":
-        handleOwnerRequestAccept(id);
+        handleOwnerRequestAnswer(id, "ACCEPTED");
         break;
       case "owner-request-reject":
-        handleOwnerRequestReject(id);
+        handleOwnerRequestAnswer(id, "REJECTED");
         break;
       case "owner-request-detail":
         openOwnerRequestDetailModal(id);
         break;
+      case "workspace-detail":
+        openWorkspaceDetailModal(id);
+        break;
     }
   });
+
+  setupWorkTimeControls();
+  setupTaskQueueControls();
 }
 
 /* ---------------------- Offline / PWA / установка ---------------------- */
@@ -586,12 +973,6 @@ function updateOfflineBanner() {
   document.getElementById("offlineBanner").classList.toggle("hidden", navigator.onLine !== false);
 }
 
-/**
- * Значок с числом на иконке установленного PWA (Badging API).
- * Поддержка на iPhone ограничена и непроверяема из этой среды — вызывается
- * только при наличии API в браузере; при отсутствии ничего не имитируется,
- * внутренний красный индикатор в Кабинете остаётся основным источником.
- */
 function updateAppBadge(count) {
   if (!("setAppBadge" in navigator)) return;
   try {
@@ -674,7 +1055,6 @@ function setupInstallHint() {
     deferredInstallPrompt = null;
   });
 
-  // beforeinstallprompt на iOS Safari не срабатывает — показываем инструкцию сами.
   if (!isStandaloneDisplay() && isIosDevice() && !wasInstallHintDismissed()) {
     showInstallHint("ios");
   }
@@ -700,6 +1080,18 @@ async function init() {
   state.data = await loadData();
   setupEventListeners();
   renderAll();
+  if (state.data.meta.source === "live" || state.data.meta.source === "demo") {
+    markSyncSuccess();
+  } else {
+    setSyncStatus("Не удалось обновить. Показаны последние данные.", true);
+  }
+
+  renderWorkTime();
+  renderTaskQueue();
+  if (isOwnerMode()) {
+    fetchWorkTimeSummary();
+    fetchTaskQueue();
+  }
 
   document.getElementById("chatWithCommunicatorBtn").addEventListener("click", handleCommunicatorChatClick);
 
@@ -709,6 +1101,7 @@ async function init() {
 
   setupInstallHint();
   registerServiceWorker();
+  startAutoRefresh();
 }
 
 document.addEventListener("DOMContentLoaded", () => {

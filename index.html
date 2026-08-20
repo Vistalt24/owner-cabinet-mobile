@@ -29,12 +29,17 @@
 
   <!-- ==================== ВЕРХНЯЯ ПАНЕЛЬ ==================== -->
   <header class="topbar">
-    <div class="topbar__brand">
-      <h1 class="topbar__title">Кабинет владельца</h1>
-      <span class="owner-requests-indicator hidden" id="ownerRequestsIndicator" title="Требуется ответ владельца">0</span>
+    <h1 class="topbar__title">Кабинет владельца</h1>
+    <div class="topbar__actions">
+      <button type="button" class="requests-btn hidden" id="topbarRequestsBtn" aria-label="Запросы владельцу">
+        <span>Запросы</span>
+        <span class="owner-requests-indicator hidden" id="ownerRequestsIndicator" title="Требуется ответ владельца">0</span>
+      </button>
+      <button type="button" class="refresh-icon-btn" id="refreshBtn" title="Обновить данные" aria-label="Обновить данные">↻</button>
     </div>
-    <button type="button" class="refresh-icon-btn" id="refreshBtn" title="Обновить данные" aria-label="Обновить данные">↻</button>
   </header>
+
+  <p class="sync-status" id="syncStatus"></p>
 
   <!-- ==================== ПОДСКАЗКА УСТАНОВКИ PWA ==================== -->
   <div class="install-hint hidden" id="installHint" role="status">
@@ -45,6 +50,40 @@
 
   <main class="layout">
 
+    <!-- ==================== РАБОЧЕЕ ВРЕМЯ ==================== -->
+    <section class="section work-time-section" aria-labelledby="workTimeTitle">
+      <h2 id="workTimeTitle" class="section-title">Рабочее время</h2>
+
+      <div class="work-time__body" id="workTimeBody">
+        <div class="work-time__status" id="workTimeStatus">Сейчас не работаете</div>
+        <button type="button" class="btn btn--primary" id="workTimeToggleBtn">Начать работу</button>
+
+        <div class="work-time__totals">
+          <div class="work-time__total"><span class="work-time__total-label">Сегодня</span><span class="work-time__total-value" id="workTimeTotalToday">—</span></div>
+          <div class="work-time__total"><span class="work-time__total-label">Неделя</span><span class="work-time__total-value" id="workTimeTotalWeek">—</span></div>
+          <div class="work-time__total"><span class="work-time__total-label">Месяц</span><span class="work-time__total-value" id="workTimeTotalMonth">—</span></div>
+        </div>
+
+        <div class="work-time__period">
+          <select id="workTimePeriodSelect" class="work-time__period-select" aria-label="Период">
+            <option value="today">Сегодня</option>
+            <option value="week">Неделя</option>
+            <option value="month">Месяц</option>
+            <option value="custom">Свой период…</option>
+          </select>
+          <input type="date" id="workTimeFrom" class="work-time__period-input hidden" aria-label="С даты" />
+          <input type="date" id="workTimeTo" class="work-time__period-input hidden" aria-label="По дату" />
+        </div>
+
+        <div class="work-time__footer">
+          <button type="button" class="btn btn--small" id="workTimeRefreshBtn">Обновить</button>
+          <span class="work-time__updated" id="workTimeUpdated">Обновлено: —</span>
+        </div>
+      </div>
+
+      <p class="empty-state hidden" id="workTimeUnavailable">Источник рабочего времени пока не подключён.</p>
+    </section>
+
     <!-- ==================== СЕЙЧАС ВЫПОЛНЯЕТСЯ ==================== -->
     <section class="section workspaces-section" aria-labelledby="workspacesTitle">
       <h2 id="workspacesTitle" class="section-title">Сейчас выполняется</h2>
@@ -53,12 +92,26 @@
       </div>
     </section>
 
-    <!-- ==================== ЗАПРОСЫ ВЛАДЕЛЬЦУ ==================== -->
-    <section class="section owner-requests-section hidden" id="ownerRequestsSection" aria-labelledby="ownerRequestsTitle">
-      <h2 id="ownerRequestsTitle" class="section-title">Запросы владельцу</h2>
-      <div class="owner-requests-list" id="ownerRequestsList">
-        <!-- рендерится из app.js -->
+    <!-- ==================== ТРЕБУЕТСЯ МОЁ РЕШЕНИЕ (компактная строка) ==================== -->
+    <button type="button" class="owner-requests-row hidden" id="ownerRequestsRow">
+      <span>Требуется моё решение</span>
+      <span class="owner-requests-row__count" id="ownerRequestsRowCount">0</span>
+    </button>
+
+    <!-- ==================== ОЧЕРЕДЬ ЗАДАЧ ==================== -->
+    <section class="section task-queue-section" aria-labelledby="taskQueueTitle">
+      <div class="section__header">
+        <h2 id="taskQueueTitle" class="section-title">Очередь задач</h2>
       </div>
+
+      <div class="task-queue__filters hidden" id="taskQueueFilters">
+        <select id="taskQueueProjectFilter" class="work-time__period-select" aria-label="Проект"></select>
+        <select id="taskQueueStatusFilter" class="work-time__period-select" aria-label="Статус"></select>
+      </div>
+
+      <div class="task-queue__list" id="taskQueueList"></div>
+      <p class="empty-state hidden" id="taskQueueEmpty">В очереди пока нет задач.</p>
+      <p class="empty-state hidden" id="taskQueueUnavailable">Источник задач пока не подключён.</p>
     </section>
 
     <!-- ==================== ПОСЛЕДНИЕ СОБЫТИЯ ==================== -->
