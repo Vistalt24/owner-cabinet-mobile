@@ -76,9 +76,8 @@ const COMMUNICATOR_CHAT_URL =
 /** Ключ localStorage: подсказку установки PWA один раз скрыли — больше не показывать. */
 const INSTALL_HINT_DISMISSED_KEY = "communicator_install_hint_dismissed";
 
-/** Сколько событий показывать сразу и сколько добавлять по кнопке «Показать ещё». */
+/** Сколько последних событий показывать в свёрнутом виде. */
 const EVENTS_INITIAL_COUNT = 4;
-const EVENTS_PAGE_SIZE = 4;
 
 /** Вспомогательное: минуты назад от текущего момента (для демо-времени). */
 function minutesAgo(min) {
@@ -320,10 +319,26 @@ async function loadData() {
     }
     if (!response.ok) return unavailableLiveData();
     const payload = await response.json();
-    return payload && payload.meta && payload.meta.source === "live" ? payload : unavailableLiveData();
+    if (!payload || !payload.meta || payload.meta.source !== "live") return unavailableLiveData();
+    return normalizeLiveDashboardTimestamps(payload);
   } catch {
     return unavailableLiveData();
   }
+}
+
+/** Живой API отдаёт время без явной зоны (см. normalizeApiTimestamp) —
+ *  нормализуем все даты из /dashboard сразу при получении, один раз,
+ *  а не в каждом месте рендера по отдельности. */
+function normalizeLiveDashboardTimestamps(payload) {
+  return {
+    ...payload,
+    ownerRequests: (payload.ownerRequests || []).map((r) => ({
+      ...r,
+      createdAt: normalizeApiTimestamp(r.createdAt),
+      answeredAt: r.answeredAt ? normalizeApiTimestamp(r.answeredAt) : r.answeredAt,
+    })),
+    events: (payload.events || []).map((e) => ({ ...e, time: normalizeApiTimestamp(e.time) })),
+  };
 }
 
 /* =========================================================
@@ -333,14 +348,20 @@ async function loadData() {
 const state = {
   data: null,
   eventsFilterDate: null, // YYYY-MM-DD, выставляется в init()
-  eventsVisibleCount: EVENTS_INITIAL_COUNT,
+  eventsExpanded: false, // "Показать ещё" / "Свернуть" — без лишнего API-запроса
   isMutating: false, // true во время Принять/Отклонить — блокирует автообновление
   requestsPanelOpen: false,
   workTime: {
     active: false,
     sessionId: null,
     startedAtMs: null,
-    totals: { today: null, week: null, month: null },
+    // Значения с сервера на момент snapshotAtMs — источник истины.
+    // Пока сессия активна, при рендере к ним прибавляется время,
+    // прошедшее с snapshotAtMs (см. computeDisplayedWorkTimeTotals),
+    // но сам totals никогда не мутируется тикером — это исключает
+    // двойное прибавление при каждом автообновлении.
+    totals: { today: null, week: null, month: null, custom: null },
+    snapshotAtMs: null,
     period: "today",
     customFrom: null,
     customTo: null,
@@ -364,6 +385,23 @@ let workTimeTickTimer = null;
 
 function formatTime(isoString) {
   return new Date(isoString).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * Живой API (D1) отдаёт время как "YYYY-MM-DD HH:MM:SS" — реальное UTC,
+ * но БЕЗ явной зоны. `new Date(...)` на таких строках трактует их как
+ * ЛОКАЛЬНОЕ время (Safari и большинство браузеров), что на UTC+2 сразу
+ * даёт мнимые "+2 часа" у только что начатой сессии. Нормализуем перед
+ * любым new Date(): заменяем пробел на "T" и дописываем "Z", но ТОЛЬКО
+ * если зона ещё не указана явно (иначе испортим уже корректный ISO-
+ * формат вроде "...+02:00" или "...Z"). Дальше все смещения (в т.ч.
+ * переход на летнее/зимнее время) считает сам Date/Intl — здесь никаких
+ * фиксированных ±N часов.
+ */
+function normalizeApiTimestamp(raw) {
+  if (!raw || typeof raw !== "string") return raw;
+  if (/[Zz]$/.test(raw) || /[+-]\d{2}:?\d{2}$/.test(raw)) return raw; // зона уже есть
+  return raw.replace(" ", "T") + "Z";
 }
 
 function escapeHtml(value) {
@@ -538,7 +576,7 @@ function renderEvents() {
   const showMoreBtn = document.getElementById("showMoreEventsBtn");
 
   const dayEvents = getEventsForSelectedDate();
-  const visible = dayEvents.slice(0, state.eventsVisibleCount);
+  const visible = state.eventsExpanded ? dayEvents : dayEvents.slice(0, EVENTS_INITIAL_COUNT);
 
   list.innerHTML = "";
   visible.forEach((event) => {
@@ -553,7 +591,10 @@ function renderEvents() {
   });
 
   emptyState.classList.toggle("hidden", dayEvents.length > 0);
-  showMoreBtn.classList.toggle("hidden", dayEvents.length <= state.eventsVisibleCount);
+  // Кнопка нужна, только если есть что скрывать — сворачивать/разворачивать
+  // список из 4 или меньше событий незачем.
+  showMoreBtn.classList.toggle("hidden", dayEvents.length <= EVENTS_INITIAL_COUNT);
+  showMoreBtn.textContent = state.eventsExpanded ? "Свернуть" : "Показать ещё";
 }
 
 function renderAll() {
@@ -633,13 +674,14 @@ function renderWorkTime() {
   }
   toggleBtn.disabled = state.workTime.busy;
 
-  document.getElementById("workTimeTotalToday").textContent = formatDurationSeconds(state.workTime.totals.today);
-  document.getElementById("workTimeTotalWeek").textContent = formatDurationSeconds(state.workTime.totals.week);
-  document.getElementById("workTimeTotalMonth").textContent = formatDurationSeconds(state.workTime.totals.month);
+  const displayed = computeDisplayedWorkTimeTotals();
+  document.getElementById("workTimeTotalToday").textContent = formatDurationSeconds(displayed.today);
+  document.getElementById("workTimeTotalWeek").textContent = formatDurationSeconds(displayed.week);
+  document.getElementById("workTimeTotalMonth").textContent = formatDurationSeconds(displayed.month);
 
   const customResult = document.getElementById("workTimeCustomResult");
-  if (state.workTime.period === "custom" && state.workTime.totals.custom != null) {
-    document.getElementById("workTimeCustomValue").textContent = formatDurationSeconds(state.workTime.totals.custom);
+  if (state.workTime.period === "custom" && displayed.custom != null) {
+    document.getElementById("workTimeCustomValue").textContent = formatDurationSeconds(displayed.custom);
     customResult.classList.remove("hidden");
   } else {
     customResult.classList.add("hidden");
@@ -648,6 +690,34 @@ function renderWorkTime() {
   document.getElementById("workTimeUpdated").textContent = state.workTime.lastUpdatedAt
     ? `Обновлено: ${formatTime(state.workTime.lastUpdatedAt)}`
     : "Обновлено: —";
+}
+
+/** "Сегодня" входит в выбранный владельцем произвольный период? Только
+ *  тогда живой прирост имеет смысл прибавлять и к custom-итогу. */
+function isTodayWithinCustomRange() {
+  if (!state.workTime.customFrom || !state.workTime.customTo) return false;
+  const today = toDateInputValue(new Date());
+  return today >= state.workTime.customFrom && today <= state.workTime.customTo;
+}
+
+/**
+ * Возвращает totals для отображения: серверный snapshot + (если сессия
+ * ACTIVE) секунды, прошедшие с момента получения этого snapshot. Сам
+ * state.workTime.totals никогда не мутируется здесь — каждый вызов
+ * вычисляет заново от одной и той же базы, поэтому автообновление
+ * (которое просто заменяет snapshot целиком) не может прибавить время
+ * дважды.
+ */
+function computeDisplayedWorkTimeTotals() {
+  const totals = { ...state.workTime.totals };
+  if (!state.workTime.active || state.workTime.snapshotAtMs == null) return totals;
+
+  const elapsedSinceSnapshot = Math.max(0, Math.floor((Date.now() - state.workTime.snapshotAtMs) / 1000));
+  if (totals.today != null) totals.today += elapsedSinceSnapshot;
+  if (totals.week != null) totals.week += elapsedSinceSnapshot;
+  if (totals.month != null) totals.month += elapsedSinceSnapshot;
+  if (totals.custom != null && isTodayWithinCustomRange()) totals.custom += elapsedSinceSnapshot;
+  return totals;
 }
 
 function workTimeSummaryUrl() {
@@ -677,6 +747,10 @@ async function fetchWorkTimeSummary() {
     }
     const payload = await response.json();
     state.workTime.unavailable = false;
+    // Новый snapshot целиком заменяет старый + фиксируем момент получения —
+    // именно от него renderWorkTime() потом отсчитывает живой прирост.
+    // Ничего не прибавляется здесь "поверх" старых значений, поэтому
+    // повторный вызов (в т.ч. из автообновления) не может задвоить время.
     state.workTime.totals = {
       today: payload.today_seconds ?? payload.today ?? null,
       week: payload.week_seconds ?? payload.week ?? null,
@@ -686,10 +760,13 @@ async function fetchWorkTimeSummary() {
       // от того, какое имя реально пришло.
       custom: payload.custom_seconds ?? payload.period_seconds ?? null,
     };
+    state.workTime.snapshotAtMs = Date.now();
     if (payload.active_session) {
       state.workTime.active = true;
       state.workTime.sessionId = payload.active_session.id;
-      state.workTime.startedAtMs = new Date(payload.active_session.started_at).getTime();
+      // Живой API отдаёт started_at без явной зоны (UTC) — обязательно
+      // нормализовать, иначе сессия "стартует" на +2/+1 часа вперёд.
+      state.workTime.startedAtMs = new Date(normalizeApiTimestamp(payload.active_session.started_at)).getTime();
       startWorkTimeTicker();
     } else {
       state.workTime.active = false;
@@ -1128,12 +1205,21 @@ async function submitOwnerAnswer(id, answer) {
       headers: apiHeaders(ownerToken),
       body: JSON.stringify({ answer, operation_id: operation.value }),
     });
+
+    // Любой ПОЛУЧЕННЫЙ ответ — определённый результат сервера именно для
+    // этого operation_id. Раньше ключ чистился только на ok/409, поэтому
+    // при любом другом статусе он "залипал" в sessionStorage — повторное
+    // нажатие переиспользовало тот же operation_id, и если первая попытка
+    // на самом деле уже прошла на сервере, повтор с тем же ID мог упереться
+    // в 409, хотя запись уже была ACCEPTED/REJECTED. Теперь ключ чистится
+    // при ЛЮБОМ ответе сервера — новый клик получит новый operation_id.
+    try { sessionStorage.removeItem(operation.key); } catch {}
+
     if (response.ok) {
-      try { sessionStorage.removeItem(operation.key); } catch {}
-      return { ok: true };
+      const body = await response.json().catch(() => null);
+      return { ok: true, status: body && body.status };
     }
     if (response.status === 409) {
-      try { sessionStorage.removeItem(operation.key); } catch {}
       return { ok: false, reason: "state_conflict" };
     }
     if (response.status === 401) {
@@ -1142,6 +1228,9 @@ async function submitOwnerAnswer(id, answer) {
     }
     return { ok: false, reason: "network" };
   } catch {
+    // Настоящий сетевой сбой — ответ от сервера не получен вообще.
+    // operation_id сознательно НЕ чистится: повтор с тем же ID безопасен
+    // (сервер идемпотентен по operation_id) и не создаст дубль.
     return { ok: false, reason: "network" };
   }
 }
@@ -1149,10 +1238,21 @@ async function submitOwnerAnswer(id, answer) {
 function showOwnerAnswerError(reason) {
   const messages = {
     unauthorized: "Ключ владельца недействителен. Откройте кабинет по ссылке владельца и введите ключ заново.",
-    state_conflict: "На этот запрос уже ответили. Экран обновлён.",
-    network: "Ответ не сохранён. Проверьте соединение и повторите.",
+    network: "Решение не сохранено. Проверьте соединение и повторите.",
   };
   openModal("Решение не сохранено", `<p>${messages[reason] || "Неизвестная ошибка."}</p>`, null);
+}
+
+let answerToastTimer = null;
+
+/** Ненавязчивое подтверждение — не требует закрытия, в отличие от модалки
+ *  с ошибкой. Не перекрывает синхронизацию наверху: отдельный элемент. */
+function showAnswerToast(message) {
+  const el = document.getElementById("answerToast");
+  el.textContent = message;
+  el.classList.remove("hidden");
+  if (answerToastTimer) clearTimeout(answerToastTimer);
+  answerToastTimer = setTimeout(() => el.classList.add("hidden"), 3000);
 }
 
 async function handleOwnerRequestAnswer(id, answer) {
@@ -1160,10 +1260,23 @@ async function handleOwnerRequestAnswer(id, answer) {
   try {
     if (state.data.meta.source === "live") {
       const result = await submitOwnerAnswer(id, answer);
-      if (!result.ok) {
+
+      if (result.ok) {
+        showAnswerToast(answer === "ACCEPTED" ? "Решение принято" : "Запрос отклонён");
+      } else if (result.reason === "state_conflict") {
+        // Запрос уже обработан (кем-то/чем-то раньше) — это не ошибка,
+        // а рассинхронизация с реальностью. Синхронизируем экран, а не
+        // пугаем владельца формулировкой "не сохранено".
+        showAnswerToast("Запрос уже был обработан");
+      } else {
+        // Настоящая сетевая/серверная ошибка — карточку не трогаем,
+        // dashboard не перезапрашиваем, ответ не считаем состоявшимся.
         showOwnerAnswerError(result.reason);
         return;
       }
+
+      // И для успеха, и для state_conflict — сверяемся с реальным
+      // состоянием сервера немедленно, без перезагрузки страницы.
       state.data = await loadData();
       renderAll();
       return;
@@ -1179,6 +1292,7 @@ async function handleOwnerRequestAnswer(id, answer) {
       text: `Владелец ${verb} запрос от ${meta.genitive}`,
       time: req.answeredAt,
     });
+    showAnswerToast(answer === "ACCEPTED" ? "Решение принято" : "Запрос отклонён");
     renderAll();
   } finally {
     state.isMutating = false;
@@ -1204,12 +1318,14 @@ function setupEventListeners() {
 
   document.getElementById("eventsDateFilter").addEventListener("change", (e) => {
     state.eventsFilterDate = e.target.value;
-    state.eventsVisibleCount = EVENTS_INITIAL_COUNT;
+    state.eventsExpanded = false;
     renderEvents();
   });
 
   document.getElementById("showMoreEventsBtn").addEventListener("click", () => {
-    state.eventsVisibleCount += EVENTS_PAGE_SIZE;
+    // Переключатель, без сетевых запросов — все события уже загружены,
+    // просто меняем, сколько из них показывать.
+    state.eventsExpanded = !state.eventsExpanded;
     renderEvents();
   });
 
