@@ -37,6 +37,9 @@ const WORK_STATUS_META = {
 /** Адрес локального read-only API. Тот же источник, что раздаёт кабинет. */
 const API_DASHBOARD_URL = "/api/dashboard";
 const API_TIMEOUT_MS = 2500;
+const OWNER_CABINET_API_URL = "https://owner-cabinet-api.leshchynskyy.chatgpt.site/api";
+const OWNER_TOKEN_SESSION_KEY = "communicator_owner_token";
+const OWNER_LOGIN_QUERY_PARAM = "owner";
 
 /**
  * Единственное место для ссылки на проект ChatGPT ("Коммуникатор").
@@ -152,30 +155,73 @@ function getDemoEvents() {
  * и события на этом этапе — полностью локальная демонстрация: реального
  * источника (heartbeat, Neon, push) пока нет ни для одного из них.
  */
+function demoData() {
+  return { meta: { source: "demo" }, workspaces: getDemoWorkspaces(), ownerRequests: getDemoOwnerRequests(), events: getDemoEvents() };
+}
+
+function unavailableLiveData() {
+  return {
+    meta: { source: "error" },
+    workspaces: [
+      { id: "communicator", status: "STOPPED", line: "Реальные данные временно недоступны" },
+      { id: "steven", status: "WAITING", line: "Состояние не загружено" },
+      { id: "oleg", status: "WAITING", line: "Состояние не загружено" },
+    ],
+    ownerRequests: [],
+    events: [],
+  };
+}
+
+function getOwnerToken() {
+  try { return sessionStorage.getItem(OWNER_TOKEN_SESSION_KEY); } catch { return null; }
+}
+
+function promptForOwnerToken() {
+  return new Promise((resolve) => {
+    openModal(
+      "Подтверждение владельца",
+      `<p>Введите временный ключ владельца, чтобы видеть реальные запросы.</p>
+       <input type="password" id="ownerTokenInput" class="btn" style="width:100%;" autocomplete="off" />
+       <button type="button" class="btn btn--primary" id="ownerTokenSubmit">Продолжить</button>`
+    );
+    document.getElementById("ownerTokenSubmit").addEventListener("click", () => {
+      const value = document.getElementById("ownerTokenInput").value.trim();
+      if (value) {
+        try { sessionStorage.setItem(OWNER_TOKEN_SESSION_KEY, value); } catch {}
+      }
+      closeModal();
+      resolve(value || null);
+    });
+  });
+}
+
 async function loadData() {
-  let source = "demo";
+  const params = new URLSearchParams(window.location.search);
+  const ownerMode = params.get(OWNER_LOGIN_QUERY_PARAM) === "1" || Boolean(getOwnerToken());
+  if (!ownerMode) return demoData();
+
+  let token = getOwnerToken();
+  if (!token && params.get(OWNER_LOGIN_QUERY_PARAM) === "1") token = await promptForOwnerToken();
+  if (!token) return demoData();
 
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
-
-    const response = await fetch(API_DASHBOARD_URL, { signal: controller.signal });
+    const response = await fetch(`${OWNER_CABINET_API_URL}/dashboard`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    });
     clearTimeout(timeoutId);
-
-    if (response.ok) {
-      const payload = await response.json();
-      source = payload && payload.meta && payload.meta.source === "live" ? "live" : "demo";
+    if (response.status === 401) {
+      try { sessionStorage.removeItem(OWNER_TOKEN_SESSION_KEY); } catch {}
+      return unavailableLiveData();
     }
-  } catch (error) {
-    source = "demo";
+    if (!response.ok) return unavailableLiveData();
+    const payload = await response.json();
+    return payload && payload.meta && payload.meta.source === "live" ? payload : unavailableLiveData();
+  } catch {
+    return unavailableLiveData();
   }
-
-  return {
-    meta: { source },
-    workspaces: getDemoWorkspaces(),
-    ownerRequests: getDemoOwnerRequests(),
-    events: getDemoEvents(),
-  };
 }
 
 /* =========================================================
@@ -194,6 +240,15 @@ const state = {
 
 function formatTime(isoString) {
   return new Date(isoString).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
 }
 
 function toDateInputValue(date) {
@@ -219,7 +274,7 @@ function renderWorkspaceCards() {
       <div class="workspace-card__avatar" aria-hidden="true">${meta.initial}</div>
       <div class="workspace-card__body">
         <div class="workspace-card__name">${meta.name}</div>
-        <div class="workspace-card__line">${ws.line}</div>
+        <div class="workspace-card__line">${escapeHtml(ws.line)}</div>
         <span class="work-status ${statusMeta.cssClass}">${statusMeta.label}</span>
       </div>
     `;
@@ -250,7 +305,7 @@ function buildOwnerRequestCardHtml(req) {
         <span class="owner-request-card__avatar" aria-hidden="true">${meta.initial}</span>
         <span class="owner-request-card__name">${meta.name}</span>
       </div>
-      <div class="owner-request-card__summary">${req.summary}</div>
+      <div class="owner-request-card__summary">${escapeHtml(req.summary)}</div>
       <div class="owner-request-card__actions">
         <button type="button" class="btn btn--primary btn--small" data-action="owner-request-accept" data-id="${req.id}">Принять</button>
         <button type="button" class="btn btn--danger btn--small" data-action="owner-request-reject" data-id="${req.id}">Отклонить</button>
@@ -293,7 +348,7 @@ function renderEvents() {
     li.className = `event-item ${meta.cssClass}`;
     li.innerHTML = `
       <span class="event-item__dot" aria-hidden="true"></span>
-      <span class="event-item__line"><strong>${formatTime(event.time)}</strong> — ${event.text}</span>
+      <span class="event-item__line"><strong>${formatTime(event.time)}</strong> — ${escapeHtml(event.text)}</span>
     `;
     list.appendChild(li);
   });
@@ -333,7 +388,7 @@ function openOwnerRequestDetailModal(id) {
   const statusLabel = req.status === "ASK" ? "Ожидает ответа" : req.status === "ACCEPTED" ? "Принято" : "Отклонено";
 
   const rows = [modalRow("От кого", meta.name), modalRow("Статус", statusLabel)].join("");
-  openModal(`Запрос от ${meta.genitive}`, rows + `<p>${req.detail}</p>`);
+  openModal(`Запрос от ${meta.genitive}`, rows + `<p>${escapeHtml(req.detail || "")}</p>`);
 }
 
 /* =========================================================
@@ -362,13 +417,71 @@ function resolveOwnerRequest(id, status) {
   return req;
 }
 
+function answerOperationId(id, answer) {
+  const key = `owner_answer_operation:${id}:${answer}`;
+  try {
+    let value = sessionStorage.getItem(key);
+    if (!value) {
+      value = crypto.randomUUID();
+      sessionStorage.setItem(key, value);
+    }
+    return { key, value };
+  } catch {
+    return { key, value: crypto.randomUUID() };
+  }
+}
+
+async function submitOwnerAnswer(id, answer) {
+  const ownerToken = getOwnerToken();
+  if (!ownerToken) return { ok: false, reason: "unauthorized" };
+  const operation = answerOperationId(id, answer);
+  try {
+    const response = await fetch(`${OWNER_CABINET_API_URL}/owner-requests/${id}/answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ answer, operation_id: operation.value }),
+    });
+    if (response.ok) {
+      try { sessionStorage.removeItem(operation.key); } catch {}
+      return { ok: true };
+    }
+    if (response.status === 409) {
+      try { sessionStorage.removeItem(operation.key); } catch {}
+      return { ok: false, reason: "state_conflict" };
+    }
+    if (response.status === 401) {
+      try { sessionStorage.removeItem(OWNER_TOKEN_SESSION_KEY); } catch {}
+      return { ok: false, reason: "unauthorized" };
+    }
+    return { ok: false, reason: "network" };
+  } catch {
+    return { ok: false, reason: "network" };
+  }
+}
+
+function showOwnerAnswerError(reason) {
+  const messages = {
+    unauthorized: "Ключ владельца недействителен. Откройте кабинет по ссылке владельца и введите ключ заново.",
+    state_conflict: "На этот запрос уже ответили. Экран обновлён.",
+    network: "Ответ не сохранён. Проверьте соединение и повторите.",
+  };
+  openModal("Решение не сохранено", `<p>${messages[reason] || "Неизвестная ошибка."}</p>`);
+}
+
 function finishOwnerRequestUpdate() {
   renderOwnerRequestsSection();
   renderOwnerRequestsIndicator();
   renderEvents();
 }
 
-function handleOwnerRequestAccept(id) {
+async function handleOwnerRequestAccept(id) {
+  if (state.data.meta.source === "live") {
+    const result = await submitOwnerAnswer(id, "ACCEPTED");
+    if (!result.ok) showOwnerAnswerError(result.reason);
+    state.data = await loadData();
+    renderAll();
+    return;
+  }
   const req = resolveOwnerRequest(id, "ACCEPTED");
   if (!req) return;
 
@@ -383,7 +496,14 @@ function handleOwnerRequestAccept(id) {
   finishOwnerRequestUpdate();
 }
 
-function handleOwnerRequestReject(id) {
+async function handleOwnerRequestReject(id) {
+  if (state.data.meta.source === "live") {
+    const result = await submitOwnerAnswer(id, "REJECTED");
+    if (!result.ok) showOwnerAnswerError(result.reason);
+    state.data = await loadData();
+    renderAll();
+    return;
+  }
   const req = resolveOwnerRequest(id, "REJECTED");
   if (!req) return;
 

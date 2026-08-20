@@ -11,7 +11,7 @@
  * - никаких push-подписок, никаких секретов, никакого управления Claude.
  */
 
-const CACHE_NAME = "communicator-dashboard-v5";
+const CACHE_NAME = "communicator-dashboard-v6";
 
 // Пути указаны относительно scope service worker'а (без ведущего "/"),
 // чтобы работать и в корне домена, и в подпапке при будущем размещении.
@@ -81,7 +81,7 @@ self.addEventListener("fetch", (event) => {
         })
         .catch(() => {
           // Офлайн и не было в кэше: для навигации отдаём оболочку кабинета,
-          // а не ошибку браузера. Данные внутри неё app.js пометит как demo.
+          // а не ошибку браузера. Данные внутри неё app.js загрузит только после успешной авторизации владельца.
           if (request.mode === "navigate") {
             return caches.match("./index.html");
           }
@@ -90,3 +90,4 @@ self.addEventListener("fetch", (event) => {
     })
   );
 });
+
