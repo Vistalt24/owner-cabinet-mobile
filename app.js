@@ -541,6 +541,14 @@ function renderWorkTime() {
   document.getElementById("workTimeTotalWeek").textContent = formatDurationSeconds(state.workTime.totals.week);
   document.getElementById("workTimeTotalMonth").textContent = formatDurationSeconds(state.workTime.totals.month);
 
+  const customResult = document.getElementById("workTimeCustomResult");
+  if (state.workTime.period === "custom" && state.workTime.totals.custom != null) {
+    document.getElementById("workTimeCustomValue").textContent = formatDurationSeconds(state.workTime.totals.custom);
+    customResult.classList.remove("hidden");
+  } else {
+    customResult.classList.add("hidden");
+  }
+
   document.getElementById("workTimeUpdated").textContent = state.workTime.lastUpdatedAt
     ? `Обновлено: ${formatTime(state.workTime.lastUpdatedAt)}`
     : "Обновлено: —";
@@ -577,6 +585,10 @@ async function fetchWorkTimeSummary() {
       today: payload.today_seconds ?? payload.today ?? null,
       week: payload.week_seconds ?? payload.week ?? null,
       month: payload.month_seconds ?? payload.month ?? null,
+      // Живой API называет это поле custom_seconds (наш эталон ожидал
+      // period_seconds) — читаем оба варианта имени, чтобы не зависеть
+      // от того, какое имя реально пришло.
+      custom: payload.custom_seconds ?? payload.period_seconds ?? null,
     };
     if (payload.active_session) {
       state.workTime.active = true;

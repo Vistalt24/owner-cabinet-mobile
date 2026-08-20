@@ -543,6 +543,10 @@ button {
   background: var(--color-bg);
 }
 
+.work-time__total--custom {
+  border-color: var(--color-primary);
+}
+
 .work-time__total-label {
   font-size: 0.78rem;
   color: var(--color-text-faint);
