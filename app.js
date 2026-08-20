@@ -202,24 +202,99 @@ function isOwnerMode() {
   return params.get(OWNER_LOGIN_QUERY_PARAM) === "1" || Boolean(getOwnerToken());
 }
 
-function promptForOwnerToken() {
+/** Проверяет токен реальным запросом — не просто сохраняет то, что ввели. */
+async function verifyOwnerToken(token) {
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+    const response = await fetch(`${OWNER_CABINET_API_URL}/dashboard`, {
+      headers: apiHeaders(token),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Единая точка входа владельца — вызывается и автоматически (?owner=1),
+ * и по явному нажатию «Войти как владелец» из рабочего времени или
+ * уведомлений (установленный PWA не наследует sessionStorage вкладки
+ * Safari, поэтому нужен собственный вход внутри самого приложения).
+ * Токен проверяется настоящим запросом ПЕРЕД сохранением: неверный
+ * код не попадает в sessionStorage и не закрывает окно.
+ */
+function openOwnerLoginModal() {
   return new Promise((resolve) => {
     openModal(
-      "Подтверждение владельца",
-      `<p>Введите временный ключ владельца, чтобы видеть реальные запросы.</p>
-       <input type="password" id="ownerTokenInput" class="btn" style="width:100%;" autocomplete="off" />
-       <button type="button" class="btn btn--primary" id="ownerTokenSubmit">Продолжить</button>`,
+      "Вход владельца",
+      `<form id="ownerLoginForm">
+         <p>Введите код владельца, чтобы увидеть реальные данные Кабинета.</p>
+         <input
+           type="password"
+           id="ownerTokenInput"
+           name="owner-token"
+           autocomplete="current-password"
+           class="btn"
+           style="width:100%;"
+         />
+         <p class="owner-login-error hidden" id="ownerLoginError">Код владельца неверен.</p>
+         <button type="submit" class="btn btn--primary" id="ownerTokenSubmit" style="margin-top:10px;">Продолжить</button>
+       </form>`,
       null
     );
-    document.getElementById("ownerTokenSubmit").addEventListener("click", () => {
-      const value = document.getElementById("ownerTokenInput").value.trim();
-      if (value) {
-        try { sessionStorage.setItem(OWNER_TOKEN_SESSION_KEY, value); } catch {}
+
+    const form = document.getElementById("ownerLoginForm");
+    const input = document.getElementById("ownerTokenInput");
+    const errorEl = document.getElementById("ownerLoginError");
+    const submitBtn = document.getElementById("ownerTokenSubmit");
+    input.focus();
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const value = input.value.trim();
+      if (!value || submitBtn.disabled) return;
+
+      submitBtn.disabled = true;
+      errorEl.classList.add("hidden");
+
+      const valid = await verifyOwnerToken(value);
+
+      if (!valid) {
+        submitBtn.disabled = false;
+        errorEl.classList.remove("hidden");
+        input.value = "";
+        input.focus();
+        return; // окно не закрывается, неверный токен не сохраняется
       }
+
+      try { sessionStorage.setItem(OWNER_TOKEN_SESSION_KEY, value); } catch {}
       closeModal();
-      resolve(value || null);
+      resolve(value);
     });
   });
+}
+
+/** После успешного входа — сразу реальные данные, без перезагрузки страницы. */
+async function refreshAfterOwnerLogin() {
+  state.data = await loadData();
+  renderAll();
+  if (state.data.meta.source === "live") {
+    markSyncSuccess();
+  } else {
+    setSyncStatus("Не удалось обновить. Показаны последние данные.", true);
+  }
+  renderWorkTime();
+  await fetchWorkTimeSummary();
+  renderNotificationsSetting();
+  await refreshNotificationsState();
+}
+
+async function handleOwnerLoginButtonClick() {
+  await openOwnerLoginModal();
+  await refreshAfterOwnerLogin();
 }
 
 async function loadData() {
@@ -228,7 +303,7 @@ async function loadData() {
 
   const params = new URLSearchParams(window.location.search);
   let token = getOwnerToken();
-  if (!token && params.get(OWNER_LOGIN_QUERY_PARAM) === "1") token = await promptForOwnerToken();
+  if (!token && params.get(OWNER_LOGIN_QUERY_PARAM) === "1") token = await openOwnerLoginModal();
   if (!token) return demoData();
 
   try {
@@ -525,13 +600,15 @@ function apiHeaders(token) {
 function renderWorkTime() {
   const body = document.getElementById("workTimeBody");
   const unavailable = document.getElementById("workTimeUnavailable");
+  const loginPrompt = document.getElementById("workTimeLoginPrompt");
 
-  if (!isOwnerMode()) {
+  if (!hasOwnerToken()) {
     body.classList.add("hidden");
-    unavailable.textContent = "Доступно после входа владельца.";
-    unavailable.classList.remove("hidden");
+    unavailable.classList.add("hidden");
+    loginPrompt.classList.remove("hidden");
     return;
   }
+  loginPrompt.classList.add("hidden");
 
   if (state.workTime.unavailable) {
     body.classList.add("hidden");
@@ -669,6 +746,7 @@ async function handleWorkTimeToggle() {
 function setupWorkTimeControls() {
   document.getElementById("workTimeToggleBtn").addEventListener("click", handleWorkTimeToggle);
   document.getElementById("workTimeRefreshBtn").addEventListener("click", fetchWorkTimeSummary);
+  document.getElementById("workTimeLoginBtn").addEventListener("click", handleOwnerLoginButtonClick);
 
   document.getElementById("workTimePeriodSelect").addEventListener("change", (e) => {
     state.workTime.period = e.target.value;
@@ -725,18 +803,23 @@ function urlBase64ToUint8Array(base64String) {
 
 function renderNotificationsSetting() {
   const section = document.getElementById("notificationsSetting");
-  if (!hasOwnerToken()) {
-    section.classList.add("hidden");
-    return;
-  }
   section.classList.remove("hidden");
 
   const statusEl = document.getElementById("notificationsStatus");
   const btn = document.getElementById("notificationsActionBtn");
+  const loginBtn = document.getElementById("notificationsLoginBtn");
   const hint = document.getElementById("notificationsHint");
 
   statusEl.className = "notifications-setting__status";
   hint.classList.add("hidden");
+
+  if (!hasOwnerToken()) {
+    statusEl.textContent = "Не подключены";
+    btn.classList.add("hidden");
+    loginBtn.classList.remove("hidden");
+    return;
+  }
+  loginBtn.classList.add("hidden");
   btn.classList.remove("hidden");
   btn.disabled = state.notifications.busy;
 
@@ -1163,6 +1246,7 @@ function setupEventListeners() {
   setupWorkTimeControls();
 
   document.getElementById("notificationsActionBtn").addEventListener("click", handleNotificationsAction);
+  document.getElementById("notificationsLoginBtn").addEventListener("click", handleOwnerLoginButtonClick);
 }
 
 /* ---------------------- Offline / PWA / установка ---------------------- */
