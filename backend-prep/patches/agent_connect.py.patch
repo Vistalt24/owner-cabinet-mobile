@@ -1,0 +1,184 @@
+Точечный патч agent_connect.py (C:\Projects\Agent\projects\vistalt_connect\agent_connect.py).
+Только stdlib (json, time, urllib) — новых зависимостей не требуется.
+Зацепка — уже существующий статус STATUS: HUMAN_REQUIRED, новый путь в коде не изобретается.
+НЕ ПРИМЕНЁН к рабочему файлу.
+
+ИЗМЕНЕНИЕ по сравнению с прошлой версией патча: operation_id больше НЕ
+вычисляется в agent_connect.py вообще (ни через GITHUB_RUN_ID, ни через
+текст задачи) — это теперь исключительно ответственность API
+(api/identity.py, uuid5 от project_id:task_id:human_request_id).
+agent_connect.py только передаёт три обязательных значения, полученных
+от Коммуникатора, и не создаёт запрос вовсе, если хотя бы одного нет —
+без случайного fallback, как и требует правило.
+=================================================================================
+
+--- 1) Импорты и конфигурация ---
+
+@@
+ import base64
+ import os
+ import subprocess
+ from pathlib import Path
++import json
++import time
++import urllib.error
++import urllib.request
++
++
++OWNER_CABINET_API_URL = os.environ.get("OWNER_CABINET_API_URL", "").rstrip("/")
++AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "")
++
++# Три обязательных значения, которые ДОЛЖЕН передать Коммуникатор при
++# запуске (например, через входные параметры workflow_dispatch, как уже
++# сегодня передаётся CONNECT_TASK_BASE64). Здесь — чтение из окружения,
++# как временный вариант для первого теста; откуда именно они берутся на
++# стороне Коммуникатора — вне рамок этого патча.
++COMMUNICATOR_PROJECT_ID = os.environ.get("COMMUNICATOR_PROJECT_ID", "")
++COMMUNICATOR_TASK_ID = os.environ.get("COMMUNICATOR_TASK_ID", "")
++COMMUNICATOR_HUMAN_REQUEST_ID = os.environ.get("COMMUNICATOR_HUMAN_REQUEST_ID", "")
++
++# Локальный чекпойнт — только ускоряющий путь (не идти в API повторно,
++# если request_id уже известен). НЕ единственная защита от дублирования:
++# сама идемпотентность гарантируется API по трём ID, переживает полную
++# потерю этого файла.
++PENDING_REQUEST_FILE = AGENT_DIR / ".owner_request_state.json"
+
+
+--- 2) Работа с локальным чекпойнтом и вызовом API ---
+Место: после build_prompt(), перед call_claude().
+
++def load_pending_owner_request() -> dict | None:
++    if not PENDING_REQUEST_FILE.exists():
++        return None
++    try:
++        return json.loads(PENDING_REQUEST_FILE.read_text(encoding="utf-8"))
++    except Exception:
++        return None
++
++
++def save_pending_owner_request(data: dict) -> None:
++    PENDING_REQUEST_FILE.write_text(json.dumps(data), encoding="utf-8")
++
++
++def clear_pending_owner_request() -> None:
++    if PENDING_REQUEST_FILE.exists():
++        PENDING_REQUEST_FILE.unlink()
++
++
++def _api_call(method: str, path: str, body: dict | None = None) -> dict:
++    data = json.dumps(body).encode("utf-8") if body is not None else None
++    req = urllib.request.Request(
++        f"{OWNER_CABINET_API_URL}{path}",
++        data=data,
++        method=method,
++        headers={
++            "Content-Type": "application/json",
++            "Authorization": f"Bearer {AGENT_TOKEN}",
++        },
++    )
++    with urllib.request.urlopen(req, timeout=10) as resp:
++        return json.loads(resp.read().decode("utf-8"))
++
++
++def create_owner_request(summary: str, detail: str, project: str = "Connect") -> str | None:
++    """
++    Возвращает request_id, либо None, если хотя бы одно из трёх
++    обязательных значений отсутствует — тогда запрос НЕ создаётся
++    вообще (ни к API не идём, ни случайный ID не подставляем).
++    """
++    if not (COMMUNICATOR_PROJECT_ID and COMMUNICATOR_TASK_ID and COMMUNICATOR_HUMAN_REQUEST_ID):
++        print(
++            "INVALID_TASK_IDENTITY: не заданы COMMUNICATOR_PROJECT_ID / "
++            "COMMUNICATOR_TASK_ID / COMMUNICATOR_HUMAN_REQUEST_ID — "
++            "запрос владельцу не создан."
++        )
++        return None
++
++    save_pending_owner_request(
++        {
++            "project_id": COMMUNICATOR_PROJECT_ID,
++            "task_id": COMMUNICATOR_TASK_ID,
++            "human_request_id": COMMUNICATOR_HUMAN_REQUEST_ID,
++            "request_id": None,
++        }
++    )
++
++    body = _api_call(
++        "POST",
++        "/owner-requests",
++        {
++            "project_id": COMMUNICATOR_PROJECT_ID,
++            "task_id": COMMUNICATOR_TASK_ID,
++            "human_request_id": COMMUNICATOR_HUMAN_REQUEST_ID,
++            "source": "oleg",
++            "project": project,
++            "summary": summary,
++            "detail": detail,
++        },
++    )
++
++    save_pending_owner_request(
++        {
++            "project_id": COMMUNICATOR_PROJECT_ID,
++            "task_id": COMMUNICATOR_TASK_ID,
++            "human_request_id": COMMUNICATOR_HUMAN_REQUEST_ID,
++            "request_id": body["request_id"],
++        }
++    )
++    return body["request_id"]
++
++
++def poll_owner_decision(request_id: str, timeout_seconds: int = 300, interval_seconds: int = 5) -> dict | None:
++    deadline = time.time() + timeout_seconds
++    while time.time() < deadline:
++        body = _api_call("GET", f"/owner-requests/{request_id}")
++        if body["status"] != "ASK":
++            clear_pending_owner_request()
++            return body
++        time.sleep(interval_seconds)
++    return None  # таймаут — чекпойнт НЕ очищается, следующий запуск продолжит опрос
+
+
+--- 3) Точка входа: реакция на HUMAN_REQUIRED ---
+
+@@
+ if __name__ == "__main__":
+     task = get_task()
+     result = call_claude(task)
+     ...
+     if result["stderr"]:
+         print()
+         print("Ошибки:")
+         print(result["stderr"])
++
++    if OWNER_CABINET_API_URL and "STATUS: HUMAN_REQUIRED" in result["stdout"]:
++        pending = load_pending_owner_request()
++
++        if pending and pending.get("request_id"):
++            request_id = pending["request_id"]
++            print(f"Продолжаю ожидание решения по уже созданному запросу {request_id}")
++        else:
++            request_id = create_owner_request(summary=task, detail=result["stdout"])
++            if request_id is None:
++                # INVALID_TASK_IDENTITY — сообщение уже напечатано внутри
++                # create_owner_request(). Работа продолжается как раньше
++                # (просто без эскалации владельцу через API).
++                pass
++            else:
++                print(f"Создан запрос владельцу: {request_id}")
++
++        if request_id is not None:
++            decision = poll_owner_decision(request_id)
++            if decision is None:
++                print("Решение владельца пока не получено — при следующем запуске "
++                      "продолжится опрос того же запроса, новый создан не будет.")
++            else:
++                print("Решение владельца:", decision["status"])
+
+
+--- Про "другой компьютер" (пункт 4 задания) ---
+Формула compute_operation_id() в api/identity.py не принимает вообще
+никаких данных о компьютере/раннере — только project_id/task_id/
+human_request_id. Поэтому по построению одна и та же тройка ID с ПК-1
+и с ПК-2 даёт одинаковый operation_id — отдельного кода для этого не
+требуется, это уже гарантировано составом формулы.
