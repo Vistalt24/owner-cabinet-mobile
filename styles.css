@@ -759,6 +759,48 @@ button {
   text-align: right;
 }
 
+/* ---------------------- Уведомления ---------------------- */
+
+.notifications-setting {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 0 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.notifications-setting__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  color: var(--color-text-muted);
+}
+
+.notifications-setting__label {
+  font-weight: 600;
+}
+
+.notifications-setting__status--connected { color: var(--color-green); }
+.notifications-setting__status--denied,
+.notifications-setting__status--error { color: var(--color-orange); }
+
+.notifications-setting__hint {
+  max-width: 320px;
+  font-size: 0.8rem;
+  color: var(--color-text-faint);
+  margin: 0;
+}
+
+@media (max-width: 900px) {
+  .notifications-setting {
+    padding: 0 20px;
+  }
+}
+
 /* ---------------------- Подвал ---------------------- */
 
 .footer {

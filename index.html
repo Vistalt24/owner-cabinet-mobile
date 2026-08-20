@@ -132,6 +132,18 @@
 
   </main>
 
+  <!-- ==================== УВЕДОМЛЕНИЯ (только в owner-режиме) ====================
+       Компактная настройка, не меняющая композицию главного экрана — живёт
+       в подвале. Разрешение запрашивается только по явному нажатию. -->
+  <div class="notifications-setting hidden" id="notificationsSetting">
+    <div class="notifications-setting__row">
+      <span class="notifications-setting__label">Уведомления</span>
+      <span class="notifications-setting__status" id="notificationsStatus">Не подключены</span>
+    </div>
+    <button type="button" class="btn btn--small" id="notificationsActionBtn">Разрешить уведомления</button>
+    <p class="notifications-setting__hint hidden" id="notificationsHint"></p>
+  </div>
+
   <footer class="footer">
     Кабинет владельца · демонстрационная версия
   </footer>
