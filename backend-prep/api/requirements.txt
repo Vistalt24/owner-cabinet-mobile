@@ -1,2 +1,11 @@
 Flask
 psycopg[binary]
+
+# Только для WebPushSender (push_sender.py) — реальная отправка Web Push
+# через VAPID. Не требуется для тестов (tests/test_api.py подставляет
+# fake PushSender) и не устанавливалась/не вызывалась в этой сессии.
+pywebpush
+
+# Production WSGI-сервер для реального деплоя (Render и т.п.) — Flask's
+# встроенный dev server (app.run()) не предназначен для production.
+gunicorn

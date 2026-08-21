@@ -28,6 +28,28 @@ AGENT_TOKEN = "test-agent-token"
 OWNER_TOKEN = "test-owner-token"
 
 
+class FakePushSender:
+    """Test double for push_sender.PushSender — records every send() call
+    instead of contacting a real push provider. Configure
+    `.next_result`/`.results_by_endpoint` per test to script outcomes."""
+
+    def __init__(self):
+        self.calls = []  # list of (subscription, payload)
+        self.next_result = None  # PushSendResult applied to every call unless overridden
+        self.results_by_endpoint = {}  # endpoint -> PushSendResult
+
+    def send(self, subscription: dict, payload: dict):
+        from push_sender import PushSendResult
+
+        self.calls.append((subscription, payload))
+        endpoint = subscription["endpoint"]
+        if endpoint in self.results_by_endpoint:
+            return self.results_by_endpoint[endpoint]
+        if self.next_result is not None:
+            return self.next_result
+        return PushSendResult(ok=True, should_disable=False)
+
+
 class OwnerCabinetApiTests(unittest.TestCase):
     def setUp(self):
         self.db_fd, self.db_path = tempfile.mkstemp(suffix=".sqlite3")
@@ -40,12 +62,16 @@ class OwnerCabinetApiTests(unittest.TestCase):
         # чтобы случайно не доказать детерминизм тем, что он просто не менялся.
         os.environ.pop("GITHUB_RUN_ID", None)
 
-        for mod in ("app", "repository", "auth", "identity"):
+        os.environ["VAPID_PUBLIC_KEY"] = "test-vapid-public-key"
+
+        for mod in ("app", "repository", "auth", "identity", "push_sender"):
             sys.modules.pop(mod, None)
         import app as app_module
 
         self.app_module = app_module
         self.client = app_module.app.test_client()
+        self.fake_push_sender = FakePushSender()
+        app_module.push_sender_override = self.fake_push_sender
 
     def tearDown(self):
         os.close(self.db_fd)
@@ -81,6 +107,18 @@ class OwnerCabinetApiTests(unittest.TestCase):
                 "detail": "Подробности теста",
             },
             headers=self._agent_headers(),
+        )
+
+    def _subscribe(self, endpoint="https://push.example/ep-1", p256dh="p256dh-1", auth_key="auth-1"):
+        return self.client.post(
+            "/api/push/subscriptions",
+            json={
+                "endpoint": endpoint,
+                "keys": {"p256dh": p256dh, "auth": auth_key},
+                "user_agent": "Mozilla/5.0 (test)",
+                "device_name": "Тестовое устройство",
+            },
+            headers=self._owner_headers(),
         )
 
     # ---------------------------------------------------------------
@@ -475,6 +513,124 @@ class OwnerCabinetApiTests(unittest.TestCase):
         # её напрямую по id (аудит), просто она скрыта из общей ленты.
         get_resp = self.client.get(f"/owner-requests/{request_id}", headers=self._agent_headers())
         self.assertEqual(get_resp.status_code, 200)
+
+    # ---------------------------------------------------------------
+    # Push (см. PUSH_API_SPEC.md)
+    # ---------------------------------------------------------------
+
+    def test_24_push_config_returns_public_key_only(self):
+        resp = self.client.get("/api/push/config", headers=self._owner_headers())
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["vapid_public_key"], "test-vapid-public-key")
+        self.assertNotIn("vapid_private_key", body)
+        self.assertNotIn("private", str(body).lower())
+
+    def test_25_push_config_rejects_agent_token(self):
+        resp = self.client.get("/api/push/config", headers=self._agent_headers())
+        self.assertEqual(resp.status_code, 403)
+
+    def test_26_push_config_requires_token(self):
+        resp = self.client.get("/api/push/config")
+        self.assertEqual(resp.status_code, 401)
+
+    def test_27_subscribe_creates_new_subscription(self):
+        resp = self._subscribe()
+        self.assertEqual(resp.status_code, 201)
+        self.assertIn("subscription_id", resp.get_json())
+
+    def test_28_subscribe_same_endpoint_twice_is_idempotent(self):
+        first = self._subscribe(endpoint="https://push.example/same")
+        second = self._subscribe(endpoint="https://push.example/same", p256dh="p256dh-updated")
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)  # обновление существующей, не вторая запись
+        self.assertEqual(first.get_json()["subscription_id"], second.get_json()["subscription_id"])
+
+    def test_29_subscribe_missing_fields_returns_400(self):
+        resp = self.client.post(
+            "/api/push/subscriptions", json={"endpoint": "https://push.example/incomplete"},
+            headers=self._owner_headers(),
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_30_subscribe_rejects_agent_token(self):
+        resp = self.client.post(
+            "/api/push/subscriptions",
+            json={"endpoint": "https://push.example/x", "keys": {"p256dh": "a", "auth": "b"}},
+            headers=self._agent_headers(),
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_31_unsubscribe_removes_subscription(self):
+        subscription_id = self._subscribe().get_json()["subscription_id"]
+        resp = self.client.delete(
+            f"/api/push/subscriptions/{subscription_id}", headers=self._owner_headers()
+        )
+        self.assertEqual(resp.status_code, 204)
+
+        repo = self.app_module.get_repository()
+        self.assertEqual(repo.list_enabled_push_subscriptions(), [])
+
+    def test_32_unsubscribe_unknown_id_returns_404_not_403(self):
+        resp = self.client.delete(
+            f"/api/push/subscriptions/{uuid.uuid4()}", headers=self._owner_headers()
+        )
+        self.assertEqual(resp.status_code, 404)
+
+    def test_33_unsubscribe_invalid_id_format_returns_400(self):
+        resp = self.client.delete("/api/push/subscriptions/not-a-uuid", headers=self._owner_headers())
+        self.assertEqual(resp.status_code, 400)
+
+    def test_34_new_owner_request_sends_push_to_enabled_subscriptions(self):
+        self._subscribe(endpoint="https://push.example/a")
+        self._subscribe(endpoint="https://push.example/b")
+
+        self._create(human_request_id="push-q1", summary="Нужен выбор владельца")
+
+        self.assertEqual(len(self.fake_push_sender.calls), 2)
+        _, payload = self.fake_push_sender.calls[0]
+        self.assertEqual(payload["type"], "OWNER_REQUEST")
+        self.assertIn("Нужен выбор владельца", payload["body"])
+        self.assertIn("request_id=", payload["url"])
+
+    def test_35_idempotent_replay_does_not_send_push_again(self):
+        self._subscribe()
+        self._create(project_id="connect", task_id="task-push", human_request_id="q1")
+        self.assertEqual(len(self.fake_push_sender.calls), 1)
+
+        # Тот же identity-триплет — идемпотентная переигровка, не новая запись.
+        self._create(project_id="connect", task_id="task-push", human_request_id="q1")
+        self.assertEqual(len(self.fake_push_sender.calls), 1, "повтор operation_id не должен слать push снова")
+
+    def test_36_failed_delivery_with_410_disables_subscription_without_failing_request(self):
+        from push_sender import PushSendResult
+
+        self._subscribe(endpoint="https://push.example/dead")
+        self.fake_push_sender.next_result = PushSendResult(ok=False, should_disable=True, error="410")
+
+        resp = self._create(human_request_id="push-q2", summary="test")
+        self.assertEqual(resp.status_code, 201, "сбой push не должен ронять создание owner_request")
+
+        repo = self.app_module.get_repository()
+        self.assertEqual(repo.list_enabled_push_subscriptions(), [], "мёртвая подписка должна быть отключена")
+
+    def test_37_ordinary_failure_increments_count_without_immediate_disable(self):
+        from push_sender import PushSendResult
+
+        self._subscribe(endpoint="https://push.example/flaky")
+        self.fake_push_sender.next_result = PushSendResult(ok=False, should_disable=False, error="network")
+
+        self._create(human_request_id="push-q3", summary="test")
+
+        repo = self.app_module.get_repository()
+        remaining = repo.list_enabled_push_subscriptions()
+        self.assertEqual(len(remaining), 1, "обычный сбой (не 404/410) не должен отключать подписку немедленно")
+        self.assertEqual(remaining[0]["failure_count"], 1)
+
+    def test_38_no_subscriptions_means_no_push_attempt(self):
+        resp = self._create(human_request_id="push-q4", summary="никто не подписан")
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(self.fake_push_sender.calls, [])
 
 
 if __name__ == "__main__":

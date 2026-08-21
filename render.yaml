@@ -1,0 +1,35 @@
+# Render Blueprint — Owner Cabinet API.
+#
+# НЕ применялся, ни разу не деплоился — подготовлен вместе с остальным
+# содержимым backend-prep/ (см. README.md, DEPLOYMENT_NOTES.md).
+#
+# Использование: на render.com -> New -> Blueprint -> подключить репозиторий
+# Vistalt24/owner-cabinet-mobile (backend-prep/ уже часть этого репозитория,
+# отдельного нового репозитория создавать не нужно).
+#
+# Все секреты (DATABASE_URL, AGENT_TOKEN, OWNER_TOKEN, VAPID_*) — sync: false,
+# то есть Render попросит ввести их значения вручную в дашборде при первом
+# деплое, а не читает их отсюда. Ни одно значение секрета нигде в этом
+# репозитории не записано.
+
+services:
+  - type: web
+    name: owner-cabinet-api
+    runtime: python
+    plan: starter
+    rootDir: backend-prep/api
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    envVars:
+      - key: DATABASE_URL
+        sync: false  # значение роли owner_cabinet_api (НЕ admin) — см. вывод миграции
+      - key: AGENT_TOKEN
+        sync: false
+      - key: OWNER_TOKEN
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_CLAIM_EMAIL
+        sync: false

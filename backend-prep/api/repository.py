@@ -28,6 +28,10 @@ Answer = Literal["ACCEPTED", "REJECTED"]
 # фиксированное имя, на него полагается app.js.
 STATE_CONFLICT = "STATE_CONFLICT"
 
+# См. PUSH_API_SPEC.md — после стольких подряд неудачных доставок (без
+# явного 404/410 от провайдера) подписка отключается автоматически.
+PUSH_FAILURE_DISABLE_THRESHOLD = 5
+
 
 @dataclass
 class CreateResult:
@@ -78,6 +82,26 @@ class SqliteRepository:
     -- атомарно гарантирует единственную активную сессию на уровне БД.
     CREATE UNIQUE INDEX IF NOT EXISTS one_active_session_per_owner
         ON work_sessions (owner_id) WHERE status = 'ACTIVE';
+
+    -- См. PUSH_API_SPEC.md — UNIQUE(endpoint) обеспечивает идемпотентность
+    -- POST /api/push/subscriptions на уровне БД, не только в коде.
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id                TEXT PRIMARY KEY,
+        owner_id          TEXT NOT NULL DEFAULT 'owner',
+        endpoint          TEXT NOT NULL UNIQUE,
+        p256dh            TEXT NOT NULL,
+        auth              TEXT NOT NULL,
+        user_agent        TEXT,
+        device_name       TEXT,
+        enabled           INTEGER NOT NULL DEFAULT 1,
+        created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        updated_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        last_success_at   TEXT,
+        failure_count     INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_push_subscriptions_owner_enabled
+        ON push_subscriptions (owner_id, enabled);
     """
     # Таблица tasks сознательно НЕ создаётся здесь и нигде в этом файле —
     # очередь задач принадлежит Core/рабочей памяти Коммуникатора по
@@ -292,6 +316,108 @@ class SqliteRepository:
 
         return total
 
+    # ------------------------------------------------------------------
+    # Push-подписки (см. PUSH_API_SPEC.md)
+    # ------------------------------------------------------------------
+
+    def upsert_push_subscription(
+        self,
+        endpoint: str,
+        p256dh: str,
+        auth: str,
+        user_agent: str | None,
+        device_name: str | None,
+        owner_id: str = "owner",
+    ) -> tuple[str, bool]:
+        """Идемпотентно по endpoint (UNIQUE) — возвращает (subscription_id,
+        is_new). Повторная отправка той же подписки обновляет
+        p256dh/auth/updated_at и включает enabled=1 заново, не создаёт
+        вторую строку (см. спецификацию: app.js переотправляет текущую
+        подписку при каждой загрузке страницы)."""
+        cur = self.conn.cursor()
+        existing = cur.execute(
+            "SELECT id FROM push_subscriptions WHERE endpoint = ?", (endpoint,)
+        ).fetchone()
+        if existing:
+            cur.execute(
+                """
+                UPDATE push_subscriptions
+                SET p256dh = ?, auth = ?, user_agent = ?, device_name = ?,
+                    enabled = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE endpoint = ?
+                """,
+                (p256dh, auth, user_agent, device_name, endpoint),
+            )
+            self.conn.commit()
+            return existing["id"], False
+
+        subscription_id = str(uuid.uuid4())
+        cur.execute(
+            """
+            INSERT INTO push_subscriptions
+                (id, owner_id, endpoint, p256dh, auth, user_agent, device_name)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (subscription_id, owner_id, endpoint, p256dh, auth, user_agent, device_name),
+        )
+        self.conn.commit()
+        return subscription_id, True
+
+    def delete_push_subscription(self, subscription_id: str, owner_id: str = "owner") -> bool:
+        """Возвращает True, если строка существовала и принадлежала
+        owner_id (и была удалена); False иначе — вызывающий код (app.py)
+        отвечает 404 в обоих случаях "не найдено"/"не твоя", не 403, чтобы
+        не подтверждать существование чужого id (см. спецификацию)."""
+        cur = self.conn.cursor()
+        cur.execute(
+            "DELETE FROM push_subscriptions WHERE id = ? AND owner_id = ?",
+            (subscription_id, owner_id),
+        )
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def list_enabled_push_subscriptions(self, owner_id: str = "owner") -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM push_subscriptions WHERE owner_id = ? AND enabled = 1",
+            (owner_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_push_success(self, subscription_id: str) -> None:
+        self.conn.execute(
+            """
+            UPDATE push_subscriptions
+            SET last_success_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), failure_count = 0
+            WHERE id = ?
+            """,
+            (subscription_id,),
+        )
+        self.conn.commit()
+
+    def record_push_failure(self, subscription_id: str, disable_now: bool = False) -> None:
+        """disable_now=True — провайдер push подтвердил, что подписка мертва
+        (404/410) — отключить немедленно. Иначе просто увеличить
+        failure_count; после PUSH_FAILURE_DISABLE_THRESHOLD подряд неудач
+        отключить автоматически (см. спецификацию — порог необязателен,
+        но рекомендован, чтобы подписки с давно закрытых вкладок не копились
+        бесконечно)."""
+        if disable_now:
+            self.conn.execute(
+                "UPDATE push_subscriptions SET enabled = 0, failure_count = failure_count + 1 WHERE id = ?",
+                (subscription_id,),
+            )
+        else:
+            self.conn.execute(
+                """
+                UPDATE push_subscriptions
+                SET failure_count = failure_count + 1,
+                    enabled = CASE WHEN failure_count + 1 >= ? THEN 0 ELSE enabled END
+                WHERE id = ?
+                """,
+                (PUSH_FAILURE_DISABLE_THRESHOLD, subscription_id),
+            )
+        self.conn.commit()
+
     # Очередь задач: list_tasks() здесь намеренно нет — см. app.py, раздел
     # "Очередь задач" и DEPLOYMENT_NOTES.md.
 
@@ -477,6 +603,88 @@ class PostgresRepository:
                 total += cur.fetchone()["s"] or 0
 
             return total
+
+    # ------------------------------------------------------------------
+    # Push-подписки (см. PUSH_API_SPEC.md)
+    # ------------------------------------------------------------------
+
+    def upsert_push_subscription(
+        self,
+        endpoint: str,
+        p256dh: str,
+        auth: str,
+        user_agent: str | None,
+        device_name: str | None,
+        owner_id: str = "owner",
+    ) -> tuple[str, bool]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO owner_cabinet.push_subscriptions
+                    (owner_id, endpoint, p256dh, auth, user_agent, device_name)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (endpoint) DO UPDATE SET
+                    p256dh = EXCLUDED.p256dh,
+                    auth = EXCLUDED.auth,
+                    user_agent = EXCLUDED.user_agent,
+                    device_name = EXCLUDED.device_name,
+                    enabled = true,
+                    updated_at = now()
+                RETURNING id, (xmax = 0) AS is_new
+                """,
+                (owner_id, endpoint, p256dh, auth, user_agent, device_name),
+            )
+            row = cur.fetchone()
+            return str(row["id"]), bool(row["is_new"])
+
+    def delete_push_subscription(self, subscription_id: str, owner_id: str = "owner") -> bool:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM owner_cabinet.push_subscriptions WHERE id = %s AND owner_id = %s",
+                (subscription_id, owner_id),
+            )
+            return cur.rowcount > 0
+
+    def list_enabled_push_subscriptions(self, owner_id: str = "owner") -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM owner_cabinet.push_subscriptions WHERE owner_id = %s AND enabled = true",
+                (owner_id,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def record_push_success(self, subscription_id: str) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE owner_cabinet.push_subscriptions
+                SET last_success_at = now(), failure_count = 0
+                WHERE id = %s
+                """,
+                (subscription_id,),
+            )
+
+    def record_push_failure(self, subscription_id: str, disable_now: bool = False) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            if disable_now:
+                cur.execute(
+                    """
+                    UPDATE owner_cabinet.push_subscriptions
+                    SET enabled = false, failure_count = failure_count + 1
+                    WHERE id = %s
+                    """,
+                    (subscription_id,),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE owner_cabinet.push_subscriptions
+                    SET failure_count = failure_count + 1,
+                        enabled = CASE WHEN failure_count + 1 >= %s THEN false ELSE enabled END
+                    WHERE id = %s
+                    """,
+                    (PUSH_FAILURE_DISABLE_THRESHOLD, subscription_id),
+                )
 
     # Очередь задач: list_tasks() здесь намеренно нет — см. app.py, раздел
     # "Очередь задач" и DEPLOYMENT_NOTES.md.

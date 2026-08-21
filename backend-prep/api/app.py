@@ -8,6 +8,14 @@ Owner Cabinet API — минимальный сквозной контур.
     POST /work-sessions/start          — начать рабочую сессию   (OWNER_TOKEN)
     POST /work-sessions/stop           — закончить сессию        (OWNER_TOKEN)
     GET  /work-sessions/summary        — суммы за период         (OWNER_TOKEN)
+    GET  /api/push/config              — публичный VAPID-ключ    (OWNER_TOKEN)
+    POST /api/push/subscriptions       — подписка на push        (OWNER_TOKEN)
+    DELETE /api/push/subscriptions/{id} — отписка от push        (OWNER_TOKEN)
+
+Push-эндпоинты и D1-таблица push_subscriptions — см. PUSH_API_SPEC.md
+(в owner-cabinet-mobile) и migration/003_push_subscriptions.sql. Ни разу не
+вызывались против настоящего push-провайдера в этой сессии — см.
+push_sender.py и DEPLOYMENT_NOTES.md.
 
 Очередь задач (GET /tasks) сознательно НЕ реализована в этой версии — см.
 раздел "Очередь задач" в конце файла и DEPLOYMENT_NOTES.md.
@@ -32,6 +40,7 @@ from flask import Flask, jsonify, request
 
 from auth import require_role
 from identity import InvalidTaskIdentity, compute_operation_id
+from push_sender import WebPushSender
 from repository import STATE_CONFLICT, SqliteRepository
 
 app = Flask(__name__)
@@ -76,6 +85,18 @@ def get_repository():
         return PostgresRepository(database_url)
 
     raise RuntimeError("Не задан ни DATABASE_URL, ни OWNER_CABINET_SQLITE_PATH")
+
+
+# Module-level override point for tests (mirrors get_repository()'s env-var
+# override) — tests assign app.push_sender_override to a fake PushSender
+# instead of monkeypatching this factory directly.
+push_sender_override = None
+
+
+def get_push_sender():
+    if push_sender_override is not None:
+        return push_sender_override
+    return WebPushSender()
 
 
 def _is_valid_uuid(value: str) -> bool:
@@ -139,8 +160,55 @@ def add_cors_headers(response):
 @app.route("/work-sessions/start", methods=["OPTIONS"])
 @app.route("/work-sessions/stop", methods=["OPTIONS"])
 @app.route("/work-sessions/summary", methods=["OPTIONS"])
-def cors_preflight(request_id=None):
+@app.route("/api/push/config", methods=["OPTIONS"])
+@app.route("/api/push/subscriptions", methods=["OPTIONS"])
+@app.route("/api/push/subscriptions/<subscription_id>", methods=["OPTIONS"])
+def cors_preflight(request_id=None, subscription_id=None):
     return ("", 204)
+
+
+# -----------------------------------------------------------------------
+# Push — см. PUSH_API_SPEC.md. Обязательное правило: сбой доставки push
+# никогда не должен ронять создание самого owner_request (см. вызов ниже,
+# внутри try/except на каждую подписку по отдельности).
+# -----------------------------------------------------------------------
+
+MAX_PUSH_BODY_LENGTH = 200
+
+
+def _notify_push_for_new_request(repo, request_id: str, summary: str, source: str) -> None:
+    sender = get_push_sender()
+    subscriptions = repo.list_enabled_push_subscriptions()
+    if not subscriptions:
+        return
+
+    name = WORKSPACE_NAMES.get(source, source)
+    body = summary if len(summary) <= MAX_PUSH_BODY_LENGTH else summary[: MAX_PUSH_BODY_LENGTH - 1] + "…"
+    payload = {
+        "type": "OWNER_REQUEST",
+        "request_id": request_id,
+        "title": f"Новый запрос от {name}",
+        "body": body,
+        "url": f"./index.html?owner=1&request_id={request_id}",
+    }
+
+    for sub in subscriptions:
+        subscription_info = {
+            "endpoint": sub["endpoint"],
+            "keys": {"p256dh": sub["p256dh"], "auth": sub["auth"]},
+        }
+        try:
+            result = sender.send(subscription_info, payload)
+        except Exception:  # noqa: BLE001 — a push provider failing must
+            # never fail the owner_request creation itself (spec: "не ронять
+            # создание самого owner_request из-за сбоя push").
+            repo.record_push_failure(sub["id"])
+            continue
+
+        if result.ok:
+            repo.record_push_success(sub["id"])
+        else:
+            repo.record_push_failure(sub["id"], disable_now=result.should_disable)
 
 
 # -----------------------------------------------------------------------
@@ -179,6 +247,11 @@ def create_owner_request():
         return jsonify({"error": "detail_too_long", "max_length": MAX_DETAIL_LENGTH}), 400
 
     result = repo.create_request(operation_id, source, project, summary, detail)
+
+    # Push отправляется ТОЛЬКО при реально новой записи (is_new), не при
+    # идемпотентной переигровке operation_id — см. PUSH_API_SPEC.md.
+    if result.is_new:
+        _notify_push_for_new_request(repo, result.request_id, summary, source)
 
     return (
         jsonify(
@@ -262,6 +335,60 @@ def get_owner_request(request_id: str):
             "answered_at": row.get("answered_at"),
         }
     )
+
+
+# -----------------------------------------------------------------------
+# Push-подписки — все три только для роли OWNER (см. PUSH_API_SPEC.md).
+# -----------------------------------------------------------------------
+
+
+@app.get("/api/push/config")
+@require_role("OWNER")
+def push_config():
+    vapid_public_key = os.getenv("VAPID_PUBLIC_KEY")
+    if not vapid_public_key:
+        # Сервер не сконфигурирован для push — та же схема ошибки, что и
+        # require_role для отсутствующего токена роли (auth.py).
+        return jsonify({"error": "server_not_configured"}), 500
+    return jsonify({"vapid_public_key": vapid_public_key})
+
+
+@app.post("/api/push/subscriptions")
+@require_role("OWNER")
+def create_push_subscription():
+    repo = get_repository()
+    body = request.get_json(silent=True) or {}
+
+    endpoint = body.get("endpoint")
+    keys = body.get("keys") or {}
+    p256dh = keys.get("p256dh")
+    auth_key = keys.get("auth")
+    user_agent = body.get("user_agent")
+    device_name = body.get("device_name")
+
+    if not endpoint or not p256dh or not auth_key:
+        return jsonify({"error": "missing_fields"}), 400
+
+    subscription_id, is_new = repo.upsert_push_subscription(
+        endpoint=endpoint, p256dh=p256dh, auth=auth_key,
+        user_agent=user_agent, device_name=device_name,
+    )
+    return jsonify({"subscription_id": subscription_id}), 201 if is_new else 200
+
+
+@app.delete("/api/push/subscriptions/<subscription_id>")
+@require_role("OWNER")
+def delete_push_subscription(subscription_id: str):
+    if not _is_valid_uuid(subscription_id):
+        return jsonify({"error": "invalid_subscription_id"}), 400
+
+    repo = get_repository()
+    deleted = repo.delete_push_subscription(subscription_id)
+    if not deleted:
+        # 404, не 403, для и "не найдено", и "не твоя" — не подтверждаем
+        # существование чужого id (см. PUSH_API_SPEC.md).
+        return jsonify({"error": "not_found"}), 404
+    return ("", 204)
 
 
 # -----------------------------------------------------------------------
