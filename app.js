@@ -34,15 +34,14 @@ const WORK_STATUS_META = {
 /** Адрес локального read-only API. Тот же источник, что раздаёт кабинет. */
 const API_DASHBOARD_URL = "/api/dashboard";
 const API_TIMEOUT_MS = 2500;
-const OWNER_CABINET_API_URL = "https://owner-cabinet-api.leshchynskyy.chatgpt.site/api";
+const OWNER_CABINET_API_URL = "https://owner-cabinet-mobile.onrender.com";
 const OWNER_TOKEN_SESSION_KEY = "communicator_owner_token";
 const OWNER_LOGIN_QUERY_PARAM = "owner";
 
 /**
  * Рабочее время — минимальный контракт (см. docs/memory/STATUS.md в
- * репозитории Коммуникатора). Backend для этих путей пока не развёрнут на
- * живом хостинге — запросы честно завершатся ошибкой/404, интерфейс покажет
- * "источник не подключён", а не придуманные данные.
+ * репозитории Коммуникатора). Backend развёрнут на Render (см.
+ * render.yaml/DEPLOYMENT_NOTES.md в backend-prep/).
  *
  * Очередь задач сознательно НЕ подключается к API вообще: по архитектурному
  * решению владельца она принадлежит Core/рабочей памяти Коммуникатора, и
@@ -55,12 +54,12 @@ const WORK_SESSIONS_STOP_URL = `${OWNER_CABINET_API_URL}/work-sessions/stop`;
 const WORK_SESSIONS_SUMMARY_URL = `${OWNER_CABINET_API_URL}/work-sessions/summary`;
 
 /**
- * Push-уведомления — контракт см. PUSH_API_SPEC.md. Backend пока не
- * развёрнут (готовит Коммуникатор) — попытки подключения честно
- * приведут к состоянию "Ошибка подключения", а не к тихому сбою.
+ * Push-уведомления — контракт см. PUSH_API_SPEC.md. Backend развёрнут на
+ * Render; эндпоинты — единственные под префиксом /api/push/*, остальные
+ * маршруты (dashboard/owner-requests/work-sessions) префикса не имеют.
  */
-const PUSH_CONFIG_URL = `${OWNER_CABINET_API_URL}/push/config`;
-const PUSH_SUBSCRIPTIONS_URL = `${OWNER_CABINET_API_URL}/push/subscriptions`;
+const PUSH_CONFIG_URL = `${OWNER_CABINET_API_URL}/api/push/config`;
+const PUSH_SUBSCRIPTIONS_URL = `${OWNER_CABINET_API_URL}/api/push/subscriptions`;
 const PUSH_SUBSCRIPTION_ID_KEY = "communicator_push_subscription_id";
 const REQUEST_ID_QUERY_PARAM = "request_id";
 
