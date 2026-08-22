@@ -176,14 +176,21 @@ def cors_preflight(request_id=None, subscription_id=None):
 MAX_PUSH_BODY_LENGTH = 200
 
 
-def _notify_push_for_new_request(repo, request_id: str, summary: str, source: str) -> None:
+def _notify_push_for_new_request(repo, request_id: str, summary: str, source: str, created_at: str) -> None:
     sender = get_push_sender()
     subscriptions = repo.list_enabled_push_subscriptions()
     if not subscriptions:
         return
 
     name = WORKSPACE_NAMES.get(source, source)
-    body = summary if len(summary) <= MAX_PUSH_BODY_LENGTH else summary[: MAX_PUSH_BODY_LENGTH - 1] + "…"
+    truncated = summary if len(summary) <= MAX_PUSH_BODY_LENGTH else summary[: MAX_PUSH_BODY_LENGTH - 1] + "…"
+    # created_at — то же серверное значение (NOW()), что уже вернул
+    # repo.create_request(); ни один вызывающий код здесь не придумывает
+    # собственное время. Оба backend'а (Postgres .isoformat(), SQLite
+    # strftime) начинаются с YYYY-MM-DDTHH:MM, поэтому срез строки надёжен
+    # без парсинга ISO 8601/часовых поясов.
+    time_hhmm = created_at[11:16]
+    body = f"{time_hhmm} — {truncated}"
     payload = {
         "type": "OWNER_REQUEST",
         "request_id": request_id,
@@ -251,7 +258,7 @@ def create_owner_request():
     # Push отправляется ТОЛЬКО при реально новой записи (is_new), не при
     # идемпотентной переигровке operation_id — см. PUSH_API_SPEC.md.
     if result.is_new:
-        _notify_push_for_new_request(repo, result.request_id, summary, source)
+        _notify_push_for_new_request(repo, result.request_id, summary, source, result.created_at)
 
     return (
         jsonify(

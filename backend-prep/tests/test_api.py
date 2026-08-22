@@ -593,6 +593,21 @@ class OwnerCabinetApiTests(unittest.TestCase):
         self.assertIn("Нужен выбор владельца", payload["body"])
         self.assertIn("request_id=", payload["url"])
 
+    def test_34b_push_body_starts_with_server_side_hh_mm_timestamp(self):
+        self._subscribe(endpoint="https://push.example/time-check")
+        create_resp = self._create(human_request_id="push-time-1", summary="Проверка времени")
+
+        _, payload = self.fake_push_sender.calls[0]
+        created_at = create_resp.get_json()["created_at"]
+        expected_prefix = created_at[11:16]  # HH:MM, same slice app.py uses
+
+        self.assertTrue(
+            payload["body"].startswith(expected_prefix + " — "),
+            f"body {payload['body']!r} should start with the server created_at time {expected_prefix!r}",
+        )
+        self.assertEqual(len(expected_prefix), 5)
+        self.assertEqual(expected_prefix[2], ":")
+
     def test_35_idempotent_replay_does_not_send_push_again(self):
         self._subscribe()
         self._create(project_id="connect", task_id="task-push", human_request_id="q1")
