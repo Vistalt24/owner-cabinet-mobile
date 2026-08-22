@@ -491,16 +491,19 @@ class OwnerCabinetApiTests(unittest.TestCase):
     # Диагностический флаг событий
     # ---------------------------------------------------------------
 
-    def test_22_diagnostic_request_excluded_from_dashboard_events(self):
+    def test_22_diagnostic_request_included_in_dashboard_events(self):
+        # По решению владельца лента событий показывает ВСЕ события
+        # хронологически, включая диагностические (изменено от исходного
+        # поведения, где is_diagnostic исключал запись из ленты).
         self._create(human_request_id="diag-1", summary="служебная диагностика")
         repo = self.app_module.get_repository()
         repo.mark_diagnostic([repo.list_recent_events_source(limit=1)[0]["request_id"]])
 
         dashboard = self.client.get("/dashboard", headers=self._owner_headers())
         summaries = [e["text"] for e in dashboard.get_json()["events"]]
-        self.assertFalse(
+        self.assertTrue(
             any("служебная диагностика" in s for s in summaries),
-            "диагностическая запись не должна попадать в пользовательскую ленту событий",
+            "диагностическая запись тоже должна попадать в ленту событий",
         )
 
     def test_23_diagnostic_request_still_readable_by_agent_for_audit(self):

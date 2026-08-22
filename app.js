@@ -33,13 +33,33 @@ const WORK_STATUS_META = {
 
 /** Адрес локального read-only API. Тот же источник, что раздаёт кабинет. */
 const API_DASHBOARD_URL = "/api/dashboard";
-// 2500ms изначально хватало для локального/лёгкого API, но Render (текущий
-// хостинг Owner Cabinet API) может "усыплять" неактивный инстанс — первый
-// запрос после паузы может занять существенно больше 2.5с на холодный
-// старт. Живая /dashboard проверена вручную и отвечает корректно (CORS,
-// meta.source: "live") — узкий таймаут был единственной вероятной причиной
-// ложного "Реальные данные временно недоступны" после периода бездействия.
+// Render (текущий хостинг Owner Cabinet API) может "усыплять" неактивный
+// инстанс — первый запрос после паузы может занять намного дольше обычного
+// на холодный старт. API_TIMEOUT_MS — бюджет для обычного (уже тёплого)
+// запроса; API_RETRY_TIMEOUT_MS — бюджет ОДНОГО повтора, если первая
+// попытка не уложилась (см. fetchWithColdStartRetry ниже) — так холодный
+// старт не заставляет ждать 15с даже тогда, когда инстанс и так был тёплым.
 const API_TIMEOUT_MS = 8000;
+const API_RETRY_TIMEOUT_MS = 15000;
+
+/** Один прозрачный повтор с увеличенным таймаутом при обрыве/ошибке первой
+ *  попытки — покрывает холодный старт Render. GET-запросы идемпотентны,
+ *  повтор безопасен в любом случае обрыва (таймаут, обрыв сети и т.п.). */
+async function fetchWithColdStartRetry(url, options) {
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    clearTimeout(timeoutId);
+    return response;
+  } catch {
+    const retryController = new AbortController();
+    const retryTimeoutId = setTimeout(() => retryController.abort(), API_RETRY_TIMEOUT_MS);
+    const response = await fetch(url, { ...options, signal: retryController.signal });
+    clearTimeout(retryTimeoutId);
+    return response;
+  }
+}
 const OWNER_CABINET_API_URL = "https://owner-cabinet-mobile.onrender.com";
 const OWNER_TOKEN_SESSION_KEY = "communicator_owner_token";
 const OWNER_LOGIN_QUERY_PARAM = "owner";
@@ -209,13 +229,9 @@ function isOwnerMode() {
 /** Проверяет токен реальным запросом — не просто сохраняет то, что ввели. */
 async function verifyOwnerToken(token) {
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
-    const response = await fetch(`${OWNER_CABINET_API_URL}/dashboard`, {
+    const response = await fetchWithColdStartRetry(`${OWNER_CABINET_API_URL}/dashboard`, {
       headers: apiHeaders(token),
-      signal: controller.signal,
     });
-    clearTimeout(timeoutId);
     return response.ok;
   } catch {
     return false;
@@ -311,13 +327,9 @@ async function loadData() {
   if (!token) return demoData();
 
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
-    const response = await fetch(`${OWNER_CABINET_API_URL}/dashboard`, {
+    const response = await fetchWithColdStartRetry(`${OWNER_CABINET_API_URL}/dashboard`, {
       headers: { Authorization: `Bearer ${token}` },
-      signal: controller.signal,
     });
-    clearTimeout(timeoutId);
     if (response.status === 401) {
       try { sessionStorage.removeItem(OWNER_TOKEN_SESSION_KEY); } catch {}
       return unavailableLiveData();

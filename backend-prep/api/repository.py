@@ -168,10 +168,12 @@ class SqliteRepository:
         return [dict(r) for r in rows]
 
     def list_recent_events_source(self, limit: int = 20) -> list[dict[str, Any]]:
-        # is_diagnostic исключены из обычной ленты владельца — сохранены в
-        # БД для аудита, но не показываются как рабочие события.
+        # По решению владельца лента событий показывает ВСЕ события
+        # хронологически, включая диагностические (is_diagnostic больше не
+        # фильтрует эту ленту — колонка остаётся для других целей, см.
+        # test_23_diagnostic_request_still_readable_by_agent_for_audit).
         rows = self.conn.execute(
-            "SELECT * FROM owner_requests WHERE is_diagnostic = 0 ORDER BY created_at DESC LIMIT ?",
+            "SELECT * FROM owner_requests ORDER BY created_at DESC LIMIT ?",
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
@@ -490,10 +492,11 @@ class PostgresRepository:
             return [dict(r) for r in cur.fetchall()]
 
     def list_recent_events_source(self, limit: int = 20) -> list[dict[str, Any]]:
+        # По решению владельца лента событий показывает ВСЕ события
+        # хронологически, включая диагностические — см. SqliteRepository.
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT * FROM owner_cabinet.owner_requests WHERE is_diagnostic = FALSE "
-                "ORDER BY created_at DESC LIMIT %s",
+                "SELECT * FROM owner_cabinet.owner_requests ORDER BY created_at DESC LIMIT %s",
                 (limit,),
             )
             return [dict(r) for r in cur.fetchall()]

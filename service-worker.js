@@ -14,7 +14,7 @@
  * - никаких токенов в payload, никакого управления Claude.
  */
 
-const CACHE_NAME = "communicator-dashboard-v12";
+const CACHE_NAME = "communicator-dashboard-v13";
 
 // Пути указаны относительно scope service worker'а (без ведущего "/"),
 // чтобы работать и в корне домена, и в подпапке при будущем размещении.
