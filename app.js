@@ -33,7 +33,13 @@ const WORK_STATUS_META = {
 
 /** Адрес локального read-only API. Тот же источник, что раздаёт кабинет. */
 const API_DASHBOARD_URL = "/api/dashboard";
-const API_TIMEOUT_MS = 2500;
+// 2500ms изначально хватало для локального/лёгкого API, но Render (текущий
+// хостинг Owner Cabinet API) может "усыплять" неактивный инстанс — первый
+// запрос после паузы может занять существенно больше 2.5с на холодный
+// старт. Живая /dashboard проверена вручную и отвечает корректно (CORS,
+// meta.source: "live") — узкий таймаут был единственной вероятной причиной
+// ложного "Реальные данные временно недоступны" после периода бездействия.
+const API_TIMEOUT_MS = 8000;
 const OWNER_CABINET_API_URL = "https://owner-cabinet-mobile.onrender.com";
 const OWNER_TOKEN_SESSION_KEY = "communicator_owner_token";
 const OWNER_LOGIN_QUERY_PARAM = "owner";
