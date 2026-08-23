@@ -385,6 +385,13 @@ button {
   margin-top: 4px;
 }
 
+.workspace-card__footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .work-status {
   display: inline-flex;
   align-items: center;

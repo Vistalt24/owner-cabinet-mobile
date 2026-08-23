@@ -100,6 +100,27 @@ const WORK_TIME_TICK_INTERVAL_MS = 1000;
 const COMMUNICATOR_CHAT_URL =
   "https://chatgpt.com/g/g-p-6a85d890fc048191bf952fc7fd2f065c-kommunikator/project";
 
+/**
+ * Единственное централизованное место для целевых ссылок запуска всех
+ * трёх рабочих зон ("простой мобильный лаунчер", см. задание). Ничего
+ * не выдумано: Student (Стивен/ПК-1) и Connect (Алекс/ПК-2) не имеют
+ * отдельного чат-интерфейса, как Коммуникатор, — их реальный, уже
+ * работающий канал с владельцем это GitHub Issues Mailbox в репозитории
+ * Vistalt24/communicator, с меткой steven-task/alex-task
+ * (см. ROUTE_TABLE в orchestrator/github_issue_bridge.py того репозитория)
+ * — тот же канал, через который оба маршрута уже реально доведены до
+ * успешного round-trip (Steven: issues #6/#7/#10/#12, 2026-08-22; Alex:
+ * issues #47-#49, 2026-08-23/24 — оба runner'а сейчас online).
+ * Пустая строка = ссылка ещё не подключена; UI сам покажет заглушку
+ * (см. handleWorkspaceLaunchClick) — подставить её тогда можно только
+ * здесь, без правок разметки/обработчиков.
+ */
+const WORKSPACE_LAUNCH_URLS = {
+  communicator: COMMUNICATOR_CHAT_URL,
+  steven: "https://github.com/Vistalt24/communicator/issues?q=is%3Aissue+is%3Aopen+label%3Asteven-task",
+  oleg: "https://github.com/Vistalt24/communicator/issues?q=is%3Aissue+is%3Aopen+label%3Aalex-task",
+};
+
 /** Ключ localStorage: подсказку установки PWA один раз скрыли — больше не показывать. */
 const INSTALL_HINT_DISMISSED_KEY = "communicator_install_hint_dismissed";
 
@@ -478,6 +499,10 @@ function renderWorkspaceCards() {
     const meta = WORKSPACE_META[ws.id];
     const statusMeta = WORK_STATUS_META[ws.status] || { label: ws.status, cssClass: "" };
     const lastEventTime = lastEventTimeFor(ws.id);
+    // Коммуникатор уже открывается через отдельную плавающую кнопку чата
+    // (см. handleCommunicatorChatClick) — не дублируем вторую кнопку запуска
+    // на его карточке, чтобы не трогать уже рабочее поведение без нужды.
+    const showLaunchButton = ws.id !== "communicator";
 
     const card = document.createElement("div");
     card.className = `workspace-card ${meta.cssClass}`;
@@ -489,7 +514,10 @@ function renderWorkspaceCards() {
         <div class="workspace-card__line">${escapeHtml(ws.line)}</div>
         <div class="workspace-card__footer">
           <span class="work-status ${statusMeta.cssClass}">${statusMeta.label}</span>
-          <button type="button" class="btn btn--small" data-action="workspace-detail" data-id="${ws.id}">Подробнее</button>
+          <div class="workspace-card__footer-actions">
+            <button type="button" class="btn btn--small" data-action="workspace-detail" data-id="${ws.id}">Подробнее</button>
+            ${showLaunchButton ? `<button type="button" class="btn btn--small" data-action="workspace-launch" data-id="${ws.id}">Открыть</button>` : ""}
+          </div>
         </div>
         ${lastEventTime ? `<span class="workspace-card__static-note">Последнее событие: ${formatTime(lastEventTime)}</span>` : ""}
       </div>
@@ -1320,15 +1348,32 @@ async function handleOwnerRequestAnswer(id, answer) {
 }
 
 function handleCommunicatorChatClick() {
-  if (!COMMUNICATOR_CHAT_URL) {
+  handleWorkspaceLaunchClick("communicator");
+}
+
+/**
+ * Общий обработчик запуска любой из трёх рабочих зон — единая точка входа
+ * поверх WORKSPACE_LAUNCH_URLS. Открывает новую вкладку (то же поведение,
+ * что уже было у Коммуникатора, — намеренно оставлено единым для всех
+ * трёх, а не выбрано отдельно под каждую зону) с обычным tap/click, без
+ * какой-либо симуляции клавиатуры — работает одинаково в установленном
+ * PWA и в обычном мобильном браузере. Если ссылка для зоны ещё не
+ * подключена (пустая строка в карте), показывает то же самое честное
+ * "ещё не подключено" состояние, что раньше было только у Коммуникатора,
+ * вместо того чтобы открывать пустую/битую вкладку.
+ */
+function handleWorkspaceLaunchClick(id) {
+  const meta = WORKSPACE_META[id];
+  const url = WORKSPACE_LAUNCH_URLS[id];
+  if (!url) {
     openModal(
-      "Поговорить с Коммуникатором",
-      `<p>Ссылка на Коммуникатор будет подключена после создания проекта ChatGPT.</p>`,
+      meta ? meta.name : id,
+      `<p>Ссылка для этой рабочей зоны ещё не подключена.</p>`,
       null
     );
     return;
   }
-  window.open(COMMUNICATOR_CHAT_URL, "_blank", "noopener");
+  window.open(url, "_blank", "noopener");
 }
 
 function setupEventListeners() {
@@ -1375,6 +1420,9 @@ function setupEventListeners() {
         break;
       case "workspace-detail":
         openWorkspaceDetailModal(id);
+        break;
+      case "workspace-launch":
+        handleWorkspaceLaunchClick(id);
         break;
     }
   });
