@@ -61,7 +61,9 @@ async function fetchWithColdStartRetry(url, options) {
   }
 }
 const OWNER_CABINET_API_URL = "https://owner-cabinet-mobile.onrender.com";
-const OWNER_TOKEN_SESSION_KEY = "communicator_owner_token";
+// localStorage (not sessionStorage): the owner's login must survive a normal
+// close/reopen of the mobile page/PWA, not just the current tab lifetime.
+const OWNER_TOKEN_STORAGE_KEY = "communicator_owner_token";
 const OWNER_LOGIN_QUERY_PARAM = "owner";
 
 /**
@@ -214,7 +216,7 @@ function unavailableLiveData() {
 }
 
 function getOwnerToken() {
-  try { return sessionStorage.getItem(OWNER_TOKEN_SESSION_KEY); } catch { return null; }
+  try { return localStorage.getItem(OWNER_TOKEN_STORAGE_KEY); } catch { return null; }
 }
 
 function hasOwnerToken() {
@@ -241,10 +243,11 @@ async function verifyOwnerToken(token) {
 /**
  * Единая точка входа владельца — вызывается и автоматически (?owner=1),
  * и по явному нажатию «Войти как владелец» из рабочего времени или
- * уведомлений (установленный PWA не наследует sessionStorage вкладки
- * Safari, поэтому нужен собственный вход внутри самого приложения).
+ * уведомлений (нужен собственный вход внутри самого приложения, а не
+ * только через ?owner=1, для установленного PWA и для случая, когда
+ * localStorage уже был очищен вручную).
  * Токен проверяется настоящим запросом ПЕРЕД сохранением: неверный
- * код не попадает в sessionStorage и не закрывает окно.
+ * код не попадает в localStorage и не закрывает окно.
  */
 function openOwnerLoginModal() {
   return new Promise((resolve) => {
@@ -290,7 +293,7 @@ function openOwnerLoginModal() {
         return; // окно не закрывается, неверный токен не сохраняется
       }
 
-      try { sessionStorage.setItem(OWNER_TOKEN_SESSION_KEY, value); } catch {}
+      try { localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, value); } catch {}
       closeModal();
       resolve(value);
     });
@@ -331,7 +334,7 @@ async function loadData() {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (response.status === 401) {
-      try { sessionStorage.removeItem(OWNER_TOKEN_SESSION_KEY); } catch {}
+      try { localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY); } catch {}
       return unavailableLiveData();
     }
     if (!response.ok) return unavailableLiveData();
@@ -1240,7 +1243,7 @@ async function submitOwnerAnswer(id, answer) {
       return { ok: false, reason: "state_conflict" };
     }
     if (response.status === 401) {
-      try { sessionStorage.removeItem(OWNER_TOKEN_SESSION_KEY); } catch {}
+      try { localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY); } catch {}
       return { ok: false, reason: "unauthorized" };
     }
     return { ok: false, reason: "network" };
