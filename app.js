@@ -61,7 +61,9 @@ async function fetchWithColdStartRetry(url, options) {
   }
 }
 const OWNER_CABINET_API_URL = "https://owner-cabinet-mobile.onrender.com";
-const OWNER_TOKEN_SESSION_KEY = "communicator_owner_token";
+// localStorage (not sessionStorage): the owner's login must survive a normal
+// close/reopen of the mobile page/PWA, not just the current tab lifetime.
+const OWNER_TOKEN_STORAGE_KEY = "communicator_owner_token";
 const OWNER_LOGIN_QUERY_PARAM = "owner";
 
 /**
@@ -97,6 +99,36 @@ const WORK_TIME_TICK_INTERVAL_MS = 1000;
  */
 const COMMUNICATOR_CHAT_URL =
   "https://chatgpt.com/g/g-p-6a85d890fc048191bf952fc7fd2f065c-kommunikator/project";
+
+/**
+ * Единственное централизованное место для целевых ссылок запуска всех
+ * трёх рабочих зон ("простой мобильный лаунчер", см. задание).
+ *
+ * Student (mein_deutsch, окно процесса буквально называется "STUDENT
+ * server") и Connect (Vistalt Connect, этот же репозиторий) — оба пока
+ * НЕ имеют стабильного публичного адреса своего собственного
+ * пользовательского приложения:
+ *   - Student поднимается локально командой start_student.bat и открыт
+ *     только на http://127.0.0.1:5000 той машины, где его запустили —
+ *     не задеплоен, публичного/стабильного адреса нет;
+ *   - Connect (Pflege-система из CLAUDE.md этого репозитория) ещё не
+ *     реализован как приложение вообще — есть только Supabase-скелет
+ *     под чисто локальную разработку (`supabase/config.toml`, порты
+ *     127.0.0.1) и инфраструктура доставки задач исполнителю
+ *     (agent-connect.yml), но не сама Pflege-система.
+ * GitHub Issues Mailbox (label steven-task/alex-task в
+ * Vistalt24/communicator) — это транспорт ДОСТАВКИ ЗАДАЧ агентам, а не
+ * пользовательское приложение Student/Connect, поэтому сюда намеренно
+ * НЕ подставлен как замена (см. правку задания от владельца).
+ * Пустая строка = ссылка ещё не подключена; UI сам покажет заглушку
+ * (см. handleWorkspaceLaunchClick) — подставить настоящий адрес, когда
+ * он появится, можно будет только здесь, без правок разметки/обработчиков.
+ */
+const WORKSPACE_LAUNCH_URLS = {
+  communicator: COMMUNICATOR_CHAT_URL,
+  steven: "",
+  oleg: "",
+};
 
 /** Ключ localStorage: подсказку установки PWA один раз скрыли — больше не показывать. */
 const INSTALL_HINT_DISMISSED_KEY = "communicator_install_hint_dismissed";
@@ -214,7 +246,7 @@ function unavailableLiveData() {
 }
 
 function getOwnerToken() {
-  try { return sessionStorage.getItem(OWNER_TOKEN_SESSION_KEY); } catch { return null; }
+  try { return localStorage.getItem(OWNER_TOKEN_STORAGE_KEY); } catch { return null; }
 }
 
 function hasOwnerToken() {
@@ -241,10 +273,11 @@ async function verifyOwnerToken(token) {
 /**
  * Единая точка входа владельца — вызывается и автоматически (?owner=1),
  * и по явному нажатию «Войти как владелец» из рабочего времени или
- * уведомлений (установленный PWA не наследует sessionStorage вкладки
- * Safari, поэтому нужен собственный вход внутри самого приложения).
+ * уведомлений (нужен собственный вход внутри самого приложения, а не
+ * только через ?owner=1, для установленного PWA и для случая, когда
+ * localStorage уже был очищен вручную).
  * Токен проверяется настоящим запросом ПЕРЕД сохранением: неверный
- * код не попадает в sessionStorage и не закрывает окно.
+ * код не попадает в localStorage и не закрывает окно.
  */
 function openOwnerLoginModal() {
   return new Promise((resolve) => {
@@ -290,7 +323,7 @@ function openOwnerLoginModal() {
         return; // окно не закрывается, неверный токен не сохраняется
       }
 
-      try { sessionStorage.setItem(OWNER_TOKEN_SESSION_KEY, value); } catch {}
+      try { localStorage.setItem(OWNER_TOKEN_STORAGE_KEY, value); } catch {}
       closeModal();
       resolve(value);
     });
@@ -331,7 +364,7 @@ async function loadData() {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (response.status === 401) {
-      try { sessionStorage.removeItem(OWNER_TOKEN_SESSION_KEY); } catch {}
+      try { localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY); } catch {}
       return unavailableLiveData();
     }
     if (!response.ok) return unavailableLiveData();
@@ -475,6 +508,10 @@ function renderWorkspaceCards() {
     const meta = WORKSPACE_META[ws.id];
     const statusMeta = WORK_STATUS_META[ws.status] || { label: ws.status, cssClass: "" };
     const lastEventTime = lastEventTimeFor(ws.id);
+    // Коммуникатор уже открывается через отдельную плавающую кнопку чата
+    // (см. handleCommunicatorChatClick) — не дублируем вторую кнопку запуска
+    // на его карточке, чтобы не трогать уже рабочее поведение без нужды.
+    const showLaunchButton = ws.id !== "communicator";
 
     const card = document.createElement("div");
     card.className = `workspace-card ${meta.cssClass}`;
@@ -486,7 +523,10 @@ function renderWorkspaceCards() {
         <div class="workspace-card__line">${escapeHtml(ws.line)}</div>
         <div class="workspace-card__footer">
           <span class="work-status ${statusMeta.cssClass}">${statusMeta.label}</span>
-          <button type="button" class="btn btn--small" data-action="workspace-detail" data-id="${ws.id}">Подробнее</button>
+          <div class="workspace-card__footer-actions">
+            <button type="button" class="btn btn--small" data-action="workspace-detail" data-id="${ws.id}">Подробнее</button>
+            ${showLaunchButton ? `<button type="button" class="btn btn--small" data-action="workspace-launch" data-id="${ws.id}">Открыть</button>` : ""}
+          </div>
         </div>
         ${lastEventTime ? `<span class="workspace-card__static-note">Последнее событие: ${formatTime(lastEventTime)}</span>` : ""}
       </div>
@@ -1240,7 +1280,7 @@ async function submitOwnerAnswer(id, answer) {
       return { ok: false, reason: "state_conflict" };
     }
     if (response.status === 401) {
-      try { sessionStorage.removeItem(OWNER_TOKEN_SESSION_KEY); } catch {}
+      try { localStorage.removeItem(OWNER_TOKEN_STORAGE_KEY); } catch {}
       return { ok: false, reason: "unauthorized" };
     }
     return { ok: false, reason: "network" };
@@ -1317,15 +1357,32 @@ async function handleOwnerRequestAnswer(id, answer) {
 }
 
 function handleCommunicatorChatClick() {
-  if (!COMMUNICATOR_CHAT_URL) {
+  handleWorkspaceLaunchClick("communicator");
+}
+
+/**
+ * Общий обработчик запуска любой из трёх рабочих зон — единая точка входа
+ * поверх WORKSPACE_LAUNCH_URLS. Открывает новую вкладку (то же поведение,
+ * что уже было у Коммуникатора, — намеренно оставлено единым для всех
+ * трёх, а не выбрано отдельно под каждую зону) с обычным tap/click, без
+ * какой-либо симуляции клавиатуры — работает одинаково в установленном
+ * PWA и в обычном мобильном браузере. Если ссылка для зоны ещё не
+ * подключена (пустая строка в карте), показывает то же самое честное
+ * "ещё не подключено" состояние, что раньше было только у Коммуникатора,
+ * вместо того чтобы открывать пустую/битую вкладку.
+ */
+function handleWorkspaceLaunchClick(id) {
+  const meta = WORKSPACE_META[id];
+  const url = WORKSPACE_LAUNCH_URLS[id];
+  if (!url) {
     openModal(
-      "Поговорить с Коммуникатором",
-      `<p>Ссылка на Коммуникатор будет подключена после создания проекта ChatGPT.</p>`,
+      meta ? meta.name : id,
+      `<p>Ссылка для этой рабочей зоны ещё не подключена.</p>`,
       null
     );
     return;
   }
-  window.open(COMMUNICATOR_CHAT_URL, "_blank", "noopener");
+  window.open(url, "_blank", "noopener");
 }
 
 function setupEventListeners() {
@@ -1372,6 +1429,9 @@ function setupEventListeners() {
         break;
       case "workspace-detail":
         openWorkspaceDetailModal(id);
+        break;
+      case "workspace-launch":
+        handleWorkspaceLaunchClick(id);
         break;
     }
   });
