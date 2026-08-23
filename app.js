@@ -332,9 +332,11 @@ function openOwnerLoginModal() {
 
 /** После успешного входа — сразу реальные данные, без перезагрузки страницы. */
 async function refreshAfterOwnerLogin() {
-  state.data = await loadData();
+  const fresh = await loadAndApplyDashboardData();
   renderAll();
-  if (state.data.meta.source === "live") {
+  if (!fresh) {
+    // superseded by a newer /dashboard request — that one will report its own status
+  } else if (fresh.meta.source === "live") {
     markSyncSuccess();
   } else {
     setSyncStatus("Не удалось обновить. Показаны последние данные.", true);
@@ -391,6 +393,36 @@ function normalizeLiveDashboardTimestamps(payload) {
   };
 }
 
+/**
+ * Растущий счётчик запросов /dashboard — общий для ВСЕХ путей, которые
+ * его перезапрашивают (автообновление, ручное обновление, вход
+ * владельца, Принять/Отклонить). Render может отвечать медленно
+ * (холодный старт, до API_RETRY_TIMEOUT_MS), поэтому запросы могут
+ * завершаться не в том порядке, в котором были начаты: например,
+ * фоновое автообновление уходит в сеть, затем владелец нажимает
+ * «Принять» (свой собственный, более новый /dashboard запрос
+ * следом), а старое медленное автообновление отвечает ПОСЛЕ него —
+ * без этой защиты его устаревший ответ применился бы последним и
+ * визуально "откатил" бы только что принятое решение обратно
+ * (наблюдалось как "Принять как будто ничего не делает" и как
+ * произвольные скачки/сбросы рабочего времени, если ответ разошёлся
+ * со start/stop). Применяется только результат САМОГО НОВОГО из уже
+ * начатых запросов — более старый ответ, пришедший позже, тихо
+ * отбрасывается.
+ */
+let dashboardFetchSeq = 0;
+
+/** Возвращает свежие данные, если за время ожидания не был запущен более
+ *  новый запрос /dashboard (см. dashboardFetchSeq), иначе null — вызывающий
+ *  код не должен в этом случае применять результат. */
+async function loadAndApplyDashboardData() {
+  const seq = ++dashboardFetchSeq;
+  const fresh = await loadData();
+  if (seq !== dashboardFetchSeq) return null;
+  state.data = fresh;
+  return fresh;
+}
+
 /* =========================================================
    2. СОСТОЯНИЕ ЭКРАНА
    ========================================================= */
@@ -438,20 +470,51 @@ function formatTime(isoString) {
 }
 
 /**
- * Живой API (D1) отдаёт время как "YYYY-MM-DD HH:MM:SS" — реальное UTC,
- * но БЕЗ явной зоны. `new Date(...)` на таких строках трактует их как
- * ЛОКАЛЬНОЕ время (Safari и большинство браузеров), что на UTC+2 сразу
- * даёт мнимые "+2 часа" у только что начатой сессии. Нормализуем перед
- * любым new Date(): заменяем пробел на "T" и дописываем "Z", но ТОЛЬКО
- * если зона ещё не указана явно (иначе испортим уже корректный ISO-
- * формат вроде "...+02:00" или "...Z"). Дальше все смещения (в т.ч.
- * переход на летнее/зимнее время) считает сам Date/Intl — здесь никаких
- * фиксированных ±N часов.
+ * Живой API (Render/Postgres) может отдавать время в нескольких текстовых
+ * формах — все встречались на практике у Postgres/psycopg в зависимости
+ * от того, `timestamp` это или `timestamptz` и как именно сериализатор
+ * привёл datetime в строку:
+ *   - "YYYY-MM-DD HH:MM:SS[.ffffff]"           — без зоны вообще (naive,
+ *     но реальное UTC — см. ниже);
+ *   - "YYYY-MM-DD HH:MM:SS[.ffffff]+HH:MM"     — пробел вместо "T", но
+ *     зона уже указана (типичный вывод Python `str(aware_datetime)`);
+ *   - "...+HH" (без минут смещения)            — текстовый вывод Postgres
+ *     для смещения без остатка минут (например ровно "+00");
+ *   - "YYYY-MM-DDTHH:MM:SS[.ffffff]Z"/"...+HH:MM" — уже полный ISO-8601.
+ *
+ * Из этих форм строго RFC3339 (который одинаково понимают все браузеры)
+ * только последняя. Chrome/V8 достаточно снисходителен и принимает
+ * почти все варианты выше — САМАЯ частая причина "Invalid Date", которая
+ * проявляется только на iPhone: Safari требует ровно "T" между датой и
+ * временем И полное смещение "+HH:MM", даже когда зона technically уже
+ * присутствует. Раньше эта функция при УЖЕ присутствующей зоне
+ * возвращала строку как есть, не трогая разделитель "пробел/T" — этого
+ * было достаточно для Chrome, но не для Safari. Приводим строку к
+ * строгому виду безусловно, а не только когда зона отсутствует; никакие
+ * фиксированные смещения не считаются — только форма записи меняется,
+ * дальше все смещения (в т.ч. переход на летнее/зимнее время) считает
+ * сам Date/Intl.
  */
 function normalizeApiTimestamp(raw) {
   if (!raw || typeof raw !== "string") return raw;
-  if (/[Zz]$/.test(raw) || /[+-]\d{2}:?\d{2}$/.test(raw)) return raw; // зона уже есть
-  return raw.replace(" ", "T") + "Z";
+
+  // "YYYY-MM-DD HH:MM:SS" -> "YYYY-MM-DDTHH:MM:SS" — Safari, в отличие
+  // от Chrome, не принимает пробел как разделитель даты/времени, даже
+  // когда следом идёт корректное смещение зоны.
+  const value = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw) ? raw.replace(" ", "T") : raw;
+
+  // Полное смещение "+HH:MM"/"-HH:MM" или "Z" в конце строки — зона уже
+  // валидна как есть.
+  if (/[Zz]$/.test(value) || /[+-]\d{2}:\d{2}$/.test(value)) return value;
+
+  // Смещение без минут ("+00" вместо "+00:00") — реальный текстовый вывод
+  // Postgres для нулевого остатка минут, но не полный ±HH:MM, который
+  // требует строгий парсер Safari — достраиваем ":00".
+  if (/[+-]\d{2}$/.test(value)) return `${value}:00`;
+
+  // Зоны нет вообще — по документированному контракту API это реальное
+  // UTC, просто без явной пометки.
+  return `${value}Z`;
 }
 
 function escapeHtml(value) {
@@ -785,13 +848,24 @@ function workTimeSummaryUrl() {
   return `${WORK_SESSIONS_SUMMARY_URL}?period=${p === "custom" ? "today" : p}`;
 }
 
+// Тот же принцип, что dashboardFetchSeq (см. выше) — свой отдельный
+// счётчик, потому что /work-sessions/summary запрашивается по своему
+// собственному расписанию (не всегда вместе с /dashboard). Без этой
+// защиты старый, но медленнее ответивший запрос (например, после
+// холодного старта Render) мог применить свой более старый snapshot
+// ПОСЛЕ уже применённого свежего — именно так выглядело "Today
+// увеличивается, а потом сбрасывается".
+let workTimeFetchSeq = 0;
+
 async function fetchWorkTimeSummary() {
   if (!isOwnerMode()) return;
   const token = getOwnerToken();
   if (!token) return;
 
+  const seq = ++workTimeFetchSeq;
   try {
     const response = await fetch(workTimeSummaryUrl(), { headers: apiHeaders(token) });
+    if (seq !== workTimeFetchSeq) return; // superseded by a newer work-time request
     if (response.status === 404) {
       state.workTime.unavailable = true;
       renderWorkTime();
@@ -803,6 +877,7 @@ async function fetchWorkTimeSummary() {
       return;
     }
     const payload = await response.json();
+    if (seq !== workTimeFetchSeq) return; // superseded while awaiting response.json()
     state.workTime.unavailable = false;
     // Новый snapshot целиком заменяет старый + фиксируем момент получения —
     // именно от него renderWorkTime() потом отсчитывает живой прирост.
@@ -1202,8 +1277,8 @@ function handleRequestDeepLink() {
 async function refreshDashboardData() {
   if (state.isMutating) return;
   try {
-    const fresh = await loadData();
-    state.data = fresh;
+    const fresh = await loadAndApplyDashboardData();
+    if (!fresh) return; // superseded by a newer /dashboard request — nothing to apply here
     renderAll();
     if (fresh.meta.source === "live" || fresh.meta.source === "demo") {
       markSyncSuccess();
@@ -1333,8 +1408,12 @@ async function handleOwnerRequestAnswer(id, answer) {
       }
 
       // И для успеха, и для state_conflict — сверяемся с реальным
-      // состоянием сервера немедленно, без перезагрузки страницы.
-      state.data = await loadData();
+      // состоянием сервера немедленно, без перезагрузки страницы. Идёт
+      // через loadAndApplyDashboardData(), а не напрямую loadData(): это
+      // делает данный запрос НОВЕЙШИМ в общей очереди /dashboard-запросов,
+      // поэтому более старое, но медленнее ответившее фоновое автообновление
+      // не может прийти следом и откатить только что принятое решение назад.
+      await loadAndApplyDashboardData();
       renderAll();
       return;
     }
@@ -1552,7 +1631,7 @@ async function init() {
   state.eventsFilterDate = toDateInputValue(new Date());
   document.getElementById("eventsDateFilter").value = state.eventsFilterDate;
 
-  state.data = await loadData();
+  await loadAndApplyDashboardData();
   setupEventListeners();
   renderAll();
   if (state.data.meta.source === "live" || state.data.meta.source === "demo") {

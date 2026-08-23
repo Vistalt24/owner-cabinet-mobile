@@ -14,7 +14,7 @@
  * - никаких токенов в payload, никакого управления Claude.
  */
 
-const CACHE_NAME = "communicator-dashboard-v13";
+const CACHE_NAME = "communicator-dashboard-v14";
 
 // Пути указаны относительно scope service worker'а (без ведущего "/"),
 // чтобы работать и в корне домена, и в подпапке при будущем размещении.
@@ -64,8 +64,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
 
   // Никогда не перехватываем чужой origin — сюда попадает и внешний
-  // owner-cabinet-api.leshchynskyy.chatgpt.site (данные владельца никогда
-  // не должны оседать в статическом кэше этого service worker'а).
+  // owner-cabinet-mobile.onrender.com (данные владельца никогда не
+  // должны оседать в статическом кэше этого service worker'а).
   if (url.origin !== self.location.origin) return;
 
   // /api/* — всегда только сеть. Ничего не кэшируем и не подменяем,
