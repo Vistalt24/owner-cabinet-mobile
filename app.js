@@ -102,23 +102,32 @@ const COMMUNICATOR_CHAT_URL =
 
 /**
  * Единственное централизованное место для целевых ссылок запуска всех
- * трёх рабочих зон ("простой мобильный лаунчер", см. задание). Ничего
- * не выдумано: Student (Стивен/ПК-1) и Connect (Алекс/ПК-2) не имеют
- * отдельного чат-интерфейса, как Коммуникатор, — их реальный, уже
- * работающий канал с владельцем это GitHub Issues Mailbox в репозитории
- * Vistalt24/communicator, с меткой steven-task/alex-task
- * (см. ROUTE_TABLE в orchestrator/github_issue_bridge.py того репозитория)
- * — тот же канал, через который оба маршрута уже реально доведены до
- * успешного round-trip (Steven: issues #6/#7/#10/#12, 2026-08-22; Alex:
- * issues #47-#49, 2026-08-23/24 — оба runner'а сейчас online).
+ * трёх рабочих зон ("простой мобильный лаунчер", см. задание).
+ *
+ * Student (mein_deutsch, окно процесса буквально называется "STUDENT
+ * server") и Connect (Vistalt Connect, этот же репозиторий) — оба пока
+ * НЕ имеют стабильного публичного адреса своего собственного
+ * пользовательского приложения:
+ *   - Student поднимается локально командой start_student.bat и открыт
+ *     только на http://127.0.0.1:5000 той машины, где его запустили —
+ *     не задеплоен, публичного/стабильного адреса нет;
+ *   - Connect (Pflege-система из CLAUDE.md этого репозитория) ещё не
+ *     реализован как приложение вообще — есть только Supabase-скелет
+ *     под чисто локальную разработку (`supabase/config.toml`, порты
+ *     127.0.0.1) и инфраструктура доставки задач исполнителю
+ *     (agent-connect.yml), но не сама Pflege-система.
+ * GitHub Issues Mailbox (label steven-task/alex-task в
+ * Vistalt24/communicator) — это транспорт ДОСТАВКИ ЗАДАЧ агентам, а не
+ * пользовательское приложение Student/Connect, поэтому сюда намеренно
+ * НЕ подставлен как замена (см. правку задания от владельца).
  * Пустая строка = ссылка ещё не подключена; UI сам покажет заглушку
- * (см. handleWorkspaceLaunchClick) — подставить её тогда можно только
- * здесь, без правок разметки/обработчиков.
+ * (см. handleWorkspaceLaunchClick) — подставить настоящий адрес, когда
+ * он появится, можно будет только здесь, без правок разметки/обработчиков.
  */
 const WORKSPACE_LAUNCH_URLS = {
   communicator: COMMUNICATOR_CHAT_URL,
-  steven: "https://github.com/Vistalt24/communicator/issues?q=is%3Aissue+is%3Aopen+label%3Asteven-task",
-  oleg: "https://github.com/Vistalt24/communicator/issues?q=is%3Aissue+is%3Aopen+label%3Aalex-task",
+  steven: "",
+  oleg: "",
 };
 
 /** Ключ localStorage: подсказку установки PWA один раз скрыли — больше не показывать. */
